@@ -9,15 +9,15 @@ All settings are local defaults.
 """
 
 CONFIG = {
-    'optimizer': 'gnome',  # 'gnome', 'soap', 'adamw', or 'engdw'
+    'optimizer': 'soap',  # 'gnome', 'soap', 'adamw', 'soap+ssbroyden', or 'engdw'
     'seed': 0,
     'steps': 100000,
-    'n_pde': 3000,
+    'n_pde': 4000,
     'n_ic': 250,
     'n_bc': 250,  # Total across all eight spatial faces; resampled each step.
     # Local five-input tanh MLP; depth counts all linear layers.
-    'hidden': 96,
-    'depth': 5,
+    'hidden': 55,
+    'depth': 8,
     'dtype': 'float64',  # 'float64' falls back to CPU on MPS.
     # Fixed uniform space-time points for relative L2; independent of training RNG.
     'n_eval': 30000,
@@ -40,13 +40,13 @@ CONFIG = {
             'beta2': 0.999,
             'weight_decay': 1e-08,
             'warmup_steps': 200,
-            'cosine_decay': 0.0,
+            'cosine_decay': 0.05,
         },
         'gnome': {
             'partition_residuals': False,
             'aux_frac': 0.1,
-            'lr': 0.03,
-            'trust_region': 0.04,
+            'lr': 0.05,
+            'trust_region': 0.01,
             'eps': 1e-12,
             'beta1': 0.99,
             'beta2': 0.99,
@@ -61,7 +61,7 @@ CONFIG = {
             'weight_decay': 1e-08,
             'warmup_steps': 200,
             'cosine_decay': 0.0,
-            'soap_steps': 30000,
+            'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
         },

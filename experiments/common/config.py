@@ -89,7 +89,7 @@ class ConfigParser(argparse.ArgumentParser):
         self.key = config_key(source)
         self.config_path = default_config_path(source)
         self.schema = SCHEMAS[self.key]
-        self.optimizer_fields = pinn_optimizer_fields(self.key)
+        self.optimizer_fields = self.schema.get("optimizer_fields") or pinn_optimizer_fields(self.key)
         super().__init__(description=description or f"Settings: {self.config_path}", allow_abbrev=False)
         self.add_argument("--config", type=Path, default=self.config_path,
                           help="Python file defining the complete CONFIG dictionary")
@@ -124,17 +124,17 @@ class ConfigParser(argparse.ArgumentParser):
 
     def namespace(self, values):
         args = argparse.Namespace(**values)
-        if self.optimizer_fields:
+        if pinn_optimizer_fields(self.key):
             from experiments.common.pinn_options import validate_options
             validate_options(args)
         return args
 
     def validate(self, values):
         if self.optimizer_fields:
-            return self.validate_pinn(values)
+            return self.validate_optimizer_blocks(values)
         return self.validate_fields(values, self.schema["fields"])
 
-    def validate_pinn(self, values):
+    def validate_optimizer_blocks(self, values):
         grouped = set().union(*self.optimizer_fields.values())
         top_fields = {name: spec for name, spec in self.schema["fields"].items()
                       if name not in grouped}

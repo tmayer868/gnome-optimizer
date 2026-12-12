@@ -131,7 +131,7 @@ def test_training_and_metadata(tmp_path, monkeypatch, optimizer):
     monkeypatch.setattr(reaction, "reaction_reference",
                         lambda rho: reference(rho, nt=9, nx=8))
     args = reaction.parse_args(config_overrides(reaction, [
-        "--optimizer", optimizer, "--steps", "3", "--hidden", "3", "--depth", "3",
+        "--optimizer", optimizer, "--rho", "5", "--steps", "3", "--hidden", "3", "--depth", "3",
         "--n-pde", "7", "--n-ic", "4", "--n-bc", "3", "--lr", "0.05",
         "--engdw-chunk", "3", "--log-every", "0", "--runs-dir", str(tmp_path),
         "--quiet",
@@ -144,6 +144,7 @@ def test_training_and_metadata(tmp_path, monkeypatch, optimizer):
         records = [json.loads(line) for line in file]
     meta = records[0]["hyperparameters"]
     assert meta["weights"] == args.weights
+    assert meta["init_bound"] == args.init_bound
     assert meta["rho"] == 5 and meta["sampling"] == "resample_each_step"
     if optimizer == "engdw":
         assert meta["dtype"] == "torch.float64"

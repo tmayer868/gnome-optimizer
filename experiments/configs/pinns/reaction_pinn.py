@@ -8,16 +8,18 @@ CONFIG = {
     'optimizer': 'gnome',
     # Reaction coefficient. Vanilla whole-domain PINNs are already near 100% relative error at
     # rho=5; rho=10 is the harder published rung.
-    'rho': 5.0,
+    'rho': 10.0,
     # The plain MLP matches the published benchmark; other choices are architecture or tensor-
     # grouping ablations. Choices: 'mlp', 'modified', 'fused', 'fused-modified'.
     'arch': 'mlp',
+    # Initialization bound multiplier (including biases); FusedLinear defaults to 1.
+    'init_bound': 3.0,
     # Fused architectures only: hidden layers per parameter tensor. One is the per-layer control;
     # zero fuses the whole stack.
     'fuse_every': 2,
     # Raw inputs plus a soft BC (published setup), or an exact periodic embedding that drops the
     # BC block. Choices: 'none', 'periodic'.
-    'seed': 105,
+    'seed': 5,
     'steps': 100000,
     'n_pde': 4000,
     'n_ic': 256,
@@ -31,10 +33,10 @@ CONFIG = {
     # fixed_dataset / engdw_fixed freeze from step 0; SS-Broyden freezes by its handoff.
     'fix_after': None,
     # Network width; 50 matches the published model.
-    'hidden': 76,
+    'hidden': 55,
     # Linear-layer count for MLP/fused (four hidden layers at the default); gated hidden-layer
     # count for modified variants.
-    'depth': 9,
+    'depth': 6,
     # Use float64 (always enabled for ENGD-W), falling back to CPU when the selected device is
     # MPS.
     'float64': True,
@@ -63,15 +65,15 @@ CONFIG = {
         },
         'gnome': {
             'basis_transport': 'overlap',
-            'partition_residuals': False,
+            'partition_residuals': True,
             'aux_frac': 0.1,
-            'lr': 0.01,
-            'trust_region': 0.07,
+            'lr': 4e-2,
+            'trust_region': .03,
             'eps': 1e-12,
-            'beta1': 0.95,
-            'beta2': 0.99,
+            'beta1': 0.9,
+            'beta2': 0.95,
             'weight_decay': 1e-08,
-            'warmup_steps': 200,
+            'warmup_steps': 100,
             'cosine_decay': 0.1,
         },
         'soap+ssbroyden': {
@@ -81,7 +83,7 @@ CONFIG = {
             'lr': 0.001,
             'warmup_steps': 0,
             'cosine_decay': 1.0,
-            'soap_steps': 30000,
+            'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
         },

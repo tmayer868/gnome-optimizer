@@ -72,6 +72,7 @@ class ModifiedMLP(nn.Module):
         depth: int = 4,
         out_features: int = 1,
         out_transform: Optional[Callable[..., torch.Tensor]] = None,
+        init_bound: float = 1.0,
     ):
         super().__init__()
         assert depth >= 1
@@ -79,11 +80,12 @@ class ModifiedMLP(nn.Module):
         d = embed.out_dim
         # Fused u/v encoder: one matmul, chunked into the two gates. See the
         # module docstring before changing this.
-        self.enc_uv = FusedLinear(d, 2 * hidden)
+        self.enc_uv = FusedLinear(d, 2 * hidden, init_bound=init_bound)
         self.layers = nn.ModuleList(
-            [FusedLinear(d if i == 0 else hidden, hidden) for i in range(depth)]
+            [FusedLinear(d if i == 0 else hidden, hidden, init_bound=init_bound)
+             for i in range(depth)]
         )
-        self.out = FusedLinear(hidden, out_features)
+        self.out = FusedLinear(hidden, out_features, init_bound=init_bound)
         self.out_transform = out_transform
 
     def forward(self, *coords: torch.Tensor) -> torch.Tensor:
@@ -106,7 +108,7 @@ class ModifiedMLP(nn.Module):
 
 class FusedLinear(nn.Module):
 
-    def __init__(self, in_dim, out_dim):
+    def __init__(self, in_dim, out_dim, init_bound: float = 1.0):
         """
         This class fuses the bias and weight tensors
         into a single tensor. This groups the tensors when
@@ -114,13 +116,18 @@ class FusedLinear(nn.Module):
 
         :param in_dim:
         :param out_dim:
+        :param init_bound: Initialize weights and biases uniformly in
+            ``[-init_bound / sqrt(in_dim), init_bound / sqrt(in_dim)]``.
         """
         super().__init__()
+        if not math.isfinite(init_bound) or init_bound <= 0:
+            raise ValueError("init_bound must be finite and positive")
         self.in_dim = in_dim
         self.out_dim = out_dim
+        self.init_bound = init_bound
         # [W | b], shape (out_dim, in_dim + 1)
         self.weight = nn.Parameter(torch.empty(out_dim, in_dim + 1))
-        bound = 1.0 / math.sqrt(in_dim)
+        bound = init_bound / math.sqrt(in_dim)
         nn.init.uniform_(self.weight, -bound, bound)
 
     def forward(self, x):
@@ -214,6 +221,7 @@ class FusedMLP(nn.Module):
         fuse_every: int = 0,
         activation: Callable[[], nn.Module] = nn.Tanh,
         out_transform: Optional[Callable[..., torch.Tensor]] = None,
+        init_bound: float = 1.0,
     ):
         super().__init__()
         assert depth >= 2
@@ -227,16 +235,16 @@ class FusedMLP(nn.Module):
         self.chunks = self._chunk_sizes(self.k, fuse_every)
         self.fuse_every = fuse_every
 
-        self.inp = FusedLinear(d, hidden)
+        self.inp = FusedLinear(d, hidden, init_bound=init_bound)
         # A ParameterList rather than bare attributes so the chunks iterate in
         # position: nn.Module yields its own _parameters before descending into
         # submodules, so a directly-assigned Parameter would jump ahead of
         # ``inp`` and shift every parameter index in the diagnostics and rho
         # logs relative to the fuse_every=1 run it is being compared against.
         self.mid = nn.ParameterList(
-            [nn.Parameter(self._init_blocks(c, hidden)) for c in self.chunks]
+            [nn.Parameter(self._init_blocks(c, hidden, init_bound)) for c in self.chunks]
         )
-        self.out = FusedLinear(hidden, out_features)
+        self.out = FusedLinear(hidden, out_features, init_bound=init_bound)
         # Held as a module (not called functionally) so it matches the shared
         # ``MLP``'s ``activation=`` contract and shows up in repr().
         self.act = activation()
@@ -256,7 +264,7 @@ class FusedMLP(nn.Module):
         return [min(c, k - i) for i in range(0, k, c)]
 
     @staticmethod
-    def _init_blocks(c: int, hidden: int) -> torch.Tensor:
+    def _init_blocks(c: int, hidden: int, init_bound: float = 1.0) -> torch.Tensor:
         """A ``(c*hidden, hidden+1)`` chunk, initialized one layer-block at a
         time so the RNG stream is independent of the chunking and every
         ``fuse_every`` starts from identical weights.
@@ -268,7 +276,9 @@ class FusedMLP(nn.Module):
         confound the one variable this class exists to isolate.
         """
         w = torch.empty(c * hidden, hidden + 1)
-        bound = math.sqrt(3.0) / math.sqrt(hidden)
+        # Preserve the chunk initializer's existing variance and zero biases;
+        # init_bound scales its weight range along with the FusedLinear layers.
+        bound = init_bound * math.sqrt(3.0) / math.sqrt(hidden)
         for i in range(c):
             nn.init.uniform_(w[i * hidden:(i + 1) * hidden], -bound, bound)
             w[i * hidden:(i + 1) * hidden,-1] = 0.0
@@ -316,15 +326,16 @@ class MLP(nn.Module):
         out_features: int = 1,
         activation: Callable[[], nn.Module] = nn.Tanh,
         out_transform: Optional[Callable[..., torch.Tensor]] = None,
+        init_bound: float = 1.0,
     ):
         super().__init__()
         assert depth >= 2
         self.embed = embed
-        layers: list[nn.Module] = [FusedLinear(embed.out_dim, hidden),
+        layers: list[nn.Module] = [FusedLinear(embed.out_dim, hidden, init_bound=init_bound),
                                    activation()]
         for _ in range(depth - 2):
-            layers += [FusedLinear(hidden, hidden), activation()]
-        layers += [FusedLinear(hidden, out_features)]
+            layers += [FusedLinear(hidden, hidden, init_bound=init_bound), activation()]
+        layers += [FusedLinear(hidden, out_features, init_bound=init_bound)]
         self.net = nn.Sequential(*layers)
         self.out_transform = out_transform
 
@@ -382,6 +393,7 @@ class FusedModifiedMLP(nn.Module):
         out_features: int = 1,
         fuse_every: int = 0,
         out_transform: Optional[Callable[..., torch.Tensor]] = None,
+        init_bound: float = 1.0,
     ):
         super().__init__()
         assert depth >= 1
@@ -393,14 +405,14 @@ class FusedModifiedMLP(nn.Module):
         d = embed.out_dim
 
         # Draw order matches ModifiedMLP exactly, so seeds line up.
-        self.enc_uv = FusedLinear(d, 2 * hidden)
-        self.first = FusedLinear(d, hidden)
+        self.enc_uv = FusedLinear(d, 2 * hidden, init_bound=init_bound)
+        self.first = FusedLinear(d, hidden, init_bound=init_bound)
         self.chunks = FusedMLP._chunk_sizes(depth - 1, fuse_every)
         self.mid = nn.ParameterList(
-            [nn.Parameter(FusedMLP._init_blocks(c, hidden))
+            [nn.Parameter(FusedMLP._init_blocks(c, hidden, init_bound))
              for c in self.chunks]
         )
-        self.out = FusedLinear(hidden, out_features)
+        self.out = FusedLinear(hidden, out_features, init_bound=init_bound)
         self.out_transform = out_transform
 
     def forward(self, *coords: torch.Tensor) -> torch.Tensor:

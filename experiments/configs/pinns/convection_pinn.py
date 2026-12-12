@@ -15,6 +15,8 @@ CONFIG = {
     # switching to 'modified' changes the architecture as well as the optimizer and muddies the
     # comparison. Choices: 'mlp', 'modified', 'fused', 'fused-modified'.
     'arch': 'mlp',
+    # Initialization bound multiplier (including biases); FusedLinear defaults to 1.
+    'init_bound': 3.0,
     # arch fused / fused-modified only: consecutive hidden layers per parameter tensor. 1 = one
     # tensor per layer, the control every larger value is compared against. 0 (default) fuses the
     # whole stack.

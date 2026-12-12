@@ -31,7 +31,7 @@ import torch.nn as nn
 from torch.func import functional_call, jacrev, vmap
 
 from gnome import Gnome, JsonlDiagnostics, stack_residuals
-from experiments.baselines import ENGDW, SOAP
+πfrom experiments.baselines import ENGDW, SOAP
 from experiments.common import (
     DIVERGED_EXIT,
     diverged,

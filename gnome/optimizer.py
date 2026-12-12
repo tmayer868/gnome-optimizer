@@ -25,7 +25,7 @@ into a second-order method:
    curvature is well-conditioned it never binds, but it prevents blow-ups
    from small denominators while the eigenbasis is still warming up.
 
-Gnome supports four explicit loss types — chosen via the ``loss`` constructor
+Gnome supports five explicit loss types — chosen via the ``loss`` constructor
 arg — so that the curvature scaling is unambiguous and reduction-independent:
 
   * ``loss='mse'`` — mean-squared error for regression. The intrinsic output
@@ -51,6 +51,11 @@ arg — so that the curvature scaling is unambiguous and reduction-independent:
     With ``p = sigmoid(logits)``, the detached probe is
     ``sqrt(p * (1 - p)) * R`` and the main loss is summed over output
     coordinates then averaged over the batch.
+
+  * ``loss='relative_l2'`` — per-sample relative L2 smoothed at the
+    dimensionless ``relative_l2_smoothing`` threshold. The dense output Hessian
+    has an analytic square root applied to independent probes in linear time.
+    Auxiliary targets are required and must have finite, nonzero norms.
 
 Because the optimizer owns both the loss and the surrogate, your two
 closures just return ``(y_hat, y)`` for the main batch and the aux batch
@@ -115,6 +120,12 @@ from torch.optim.optimizer import Optimizer
 import math
 import random
 import numpy as np
+
+from gnome.losses import (
+    _relative_l2_terms,
+    _validate_relative_l2_smoothing,
+    relative_l2_loss,
+)
 
 ClosureReturn = Tuple[torch.Tensor, torch.Tensor]
 MergeDims = Union[bool, str, Sequence[Sequence[int]]]
@@ -293,7 +304,11 @@ class Gnome(Optimizer):
             the curvature surrogate. Default None; the ``trust_radius`` region
             is the usual safeguard, but a global norm clip can help on steps
             where the raw gradient spikes.
-        loss: One of ``"mse"`` (mean-squared error for regression),
+        relative_l2_smoothing: Positive dimensionless smoothing threshold for
+            ``loss="relative_l2"``. Default ``1e-4``; independent of ``eps``.
+            The per-sample objective is ``sqrt(relative_error**2 + tau**2) - tau``.
+        loss: One of ``"relative_l2"`` (smoothed per-sample relative L2),
+            ``"mse"`` (mean-squared error for regression),
             ``"bce_hutchinson"`` (binary cross-entropy with logits and a
             Rademacher Hutchinson factorization of the diagonal output
             Hessian),
@@ -338,6 +353,7 @@ class Gnome(Optimizer):
         data_format: str = "channels_first",
         use_soap_basis: bool = False,
         basis_transport: str = "overlap",
+        relative_l2_smoothing: float = 1e-4,
     ):
         if lr < 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -351,11 +367,12 @@ class Gnome(Optimizer):
             raise ValueError(f"Invalid max_grad_norm: {max_grad_norm}")
         if trust_radius is not None and trust_radius <= 0.0:
             raise ValueError(f"Invalid trust_radius: {trust_radius}")
-        if loss not in ("mse", "bce_hutchinson", "cce", "cce_hutchinson"):
+        _validate_relative_l2_smoothing(relative_l2_smoothing)
+        if loss not in ("mse", "bce_hutchinson", "cce", "cce_hutchinson", "relative_l2"):
             raise ValueError(
                 f"Invalid loss mode: {loss!r}; "
                 f"expected 'mse', 'bce_hutchinson', 'cce', "
-                "or 'cce_hutchinson'."
+                "'cce_hutchinson', or 'relative_l2'."
             )
         if data_format not in ("channels_first", "channels_last"):
             raise ValueError(f"Invalid data_format: {data_format!r}")
@@ -378,6 +395,7 @@ class Gnome(Optimizer):
         super().__init__(params, defaults)
         self._data_format = data_format
         self._loss_mode = loss
+        self._relative_l2_smoothing = relative_l2_smoothing
         # Global (all-parameter) main-gradient norm clip; None disables it.
         self._max_grad_norm = max_grad_norm
         # Optimizer-level (not per-group): normalize each squared-surrogate
@@ -497,7 +515,9 @@ class Gnome(Optimizer):
         run would restart the counter from zero.
         """
         sd = super().state_dict()
-        sd["gnome"] = {"step_count": self._step_count}
+        sd["gnome"] = {"step_count": self._step_count,
+                       "loss": self._loss_mode,
+                       "relative_l2_smoothing": self._relative_l2_smoothing}
         return sd
 
     def load_state_dict(self, state_dict: dict) -> None:
@@ -519,6 +539,8 @@ class Gnome(Optimizer):
         super().load_state_dict(state_dict)
         if extra is not None:
             self._step_count = int(extra["step_count"])
+            self._loss_mode = extra.get("loss", self._loss_mode)
+            self._relative_l2_smoothing = extra.get("relative_l2_smoothing", self._relative_l2_smoothing)
 
     # ------------------------------------------------------------------
     # SOAP machinery: dim merging, Kronecker factor maintenance, projection
@@ -895,7 +917,12 @@ class Gnome(Optimizer):
         BCE-Hutchinson: ``binary_cross_entropy_with_logits(..., sum) / B``.
 
         CCE: ``F.cross_entropy(y_hat, y, reduction='mean')``.
+
+        Relative L2: mean of ``sqrt((||r||/||y||)**2 + tau**2) - tau``
+        over samples, flattening every non-batch output axis.
         """
+        if self._loss_mode == "relative_l2":
+            return relative_l2_loss(y_hat, y, self._relative_l2_smoothing)
         if self._loss_mode == "mse":
             return ((y_hat - y) ** 2).sum() / y_hat.shape[0]
         if self._loss_mode == "bce_hutchinson":
@@ -912,6 +939,7 @@ class Gnome(Optimizer):
         aux_idx: torch.Tensor,
         *,
         normalization_size: Optional[int] = None,
+        target: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Return a scalar S whose gradient w.r.t. parameters is an unbiased
         Hutchinson-style factor of the GGN.
@@ -946,8 +974,24 @@ class Gnome(Optimizer):
         Rademacher ``R`` gives ``v = sqrt(p(1-p)) * R`` and
         ``S = <z, detach(v)>.sum() / sqrt(K)``.
         """
+        # Relative L2 depends on the auxiliary targets, unlike the other modes.
+        # Its smoothed Hessian factor is applied without materializing a matrix.
         K = aux_idx.shape[0] if normalization_size is None else normalization_size
         inv_sqrt_K = K ** -0.5
+
+        if self._loss_mode == "relative_l2":
+            if target is None:
+                raise ValueError("relative_l2 surrogate requires auxiliary targets")
+            f = y_hat[aux_idx].reshape(len(aux_idx), -1)
+            with torch.no_grad():
+                u, a, h = _relative_l2_terms(
+                    y_hat[aux_idx], target[aux_idx], self._relative_l2_smoothing,
+                )
+                z = _rademacher_like(u)
+                # In relative coordinates, A z = [z-u(u^T z)/(h(h+tau))]/(a sqrt(h)).
+                v = (z - u * (u * z).sum(dim=1, keepdim=True)
+                     / (h * (h + self._relative_l2_smoothing))) / (a * h.sqrt())
+            return (f * v).sum() * inv_sqrt_K
 
         if self._loss_mode == "cce":
             logits = y_hat[aux_idx]
@@ -1069,8 +1113,10 @@ class Gnome(Optimizer):
             aux_closure: Forward pass on the auxiliary batch. Returns
                 ``(y_hat, y)`` — same shape contract as ``main_closure``,
                 but typically on a smaller, disjoint slice of samples.
-                Used to compute the Hutchinson surrogate gradient. Runs once
-                per logical step even when the main batch is accumulated.
+                Used to compute the Hutchinson surrogate gradient. Relative
+                L2 requires the actual auxiliary targets (finite, nonzero
+                per-sample norms); other modes do not use auxiliary targets.
+                Runs once per logical step even when the main batch is accumulated.
             surrogate_partition_sizes: Optional positive integer sizes of
                 contiguous partitions along the auxiliary output's batch axis.
                 Must sum to ``y_hat_aux.shape[0]``. For a stacked PINN residual,
@@ -1227,7 +1273,7 @@ class Gnome(Optimizer):
             for size in sizes:
                 aux_idx = torch.arange(start, start + size, device=y_hat_aux.device)
                 surrogates.append(
-                    self._build_surrogate(y_hat_aux, aux_idx, normalization_size=K)
+                    self._build_surrogate(y_hat_aux, aux_idx, normalization_size=K, target=_y_aux)
                 )
                 start += size
             if len(surrogates) == 1:

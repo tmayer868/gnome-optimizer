@@ -52,6 +52,33 @@ default. If missing, it generates 8,191 points at `rtol=2e-13`, `atol=2e-15`,
 with a 4,095-point convergence check. The standalone generator has matching
 defaults. Historical 4,095-point results remain tied to the original cache.
 
+## Lid-driven cavity
+
+`experiments.pinns.lid_driven_cavity_pinn.solve_cavity()` solves steady
+incompressible flow in the unit square with a vorticity-streamfunction Newton
+method: central differences, ψ = 0 on the walls, and Thom wall vorticity.
+The training cache uses the smoothed lid from Wang et al. (arXiv:2502.00604),
+
+```text
+u(x, 1) = 1 - cosh(C0 (x - 1/2)) / cosh(C0 / 2),    C0 = 50,
+```
+
+on a 129×129 grid at Re = 5000. The cache name starts with
+`lid_driven_cavity_v1_` and includes Reynolds number, grid size, and `C0`.
+Generation is a continuation in Reynolds number. The default 129×129 field
+takes well under a minute; later runs read the cache. Relative L2 during
+training scores velocity magnitude on this grid.
+
+The classical Ghia, Ghia & Shin (1982) centerline is a different boundary
+condition: a unit lid with discontinuous corners. `solve_cavity(..., lid="constant")`
+is that problem, and `ghia_centerline_error` compares vertical-centerline `u`
+with their Table I. On 2026-12-03 a 33×33 Re=100 solve differed from that
+table by at most 8.9e-3. A 129×129 Re=5000 solve, the resolution of the
+training grid, differed by 0.050 RMS and 0.083 at the worst tabulated point.
+Ghia's own high-Re profiles used 257 points, so this second-order field is a
+coarser reference than theirs. It is the training target only for the
+smoothed lid, not for the classical corner singularity.
+
 ## Burgers
 
 `experiments.pinns.burgers_pinn.burgers_reference()` generates the solution via
@@ -92,3 +119,13 @@ Integral formulation: [Burkardt's Burgers exact solution implementation](https:/
 which cites Basdevant et al., *Spectral and finite difference solutions of the
 Burgers equation* (1986). This generator uses converged high-order quadrature,
 rather than that implementation's default order of eight.
+
+## Kuramoto–Sivashinsky
+
+`ks_pinn` builds a float64 Fourier pseudospectral reference with ETDRK4 and
+two-thirds dealiasing. The cache name records the regime coefficients, the
+spatial interval, `t_end`, the mode count, the requested step, and the number
+of stored frames. The trajectory always starts at physical time 0, including
+when training starts later and takes its initial condition from a later frame.
+The periodic grid does not repeat the endpoint. Regression checks live in
+`tests/test_ks_pinn.py`.

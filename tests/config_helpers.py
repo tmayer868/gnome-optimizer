@@ -17,6 +17,8 @@ def config_overrides(module, options):
         flag = options[index]
         index += 1
         name = flag.removeprefix("--").replace("-", "_")
+        name = {"embed": "embedding", "fourier_dim": "embed_dim",
+                "fourier_scale": "embed_scale"}.get(name, name)
         enabled = True
         if name == "arch" and "arch" not in fields and "model" in fields:
             name = "model"

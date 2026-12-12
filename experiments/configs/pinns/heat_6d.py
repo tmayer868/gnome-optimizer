@@ -8,26 +8,26 @@ Analytic solution exp(||x||²/2+t). Defaults follow the Heat 5D template.
 """
 
 CONFIG = {
-    'optimizer': 'gnome',  # 'gnome', 'soap', 'adamw', or 'engdw'
+    'optimizer': 'gnome',  # 'gnome', 'soap', 'adamw', 'engdw', 'soap+ssbroyden'
     'seed': 0,
     'steps': 100000,
     # Freeze the main PDE/IC/BC batch after N resampled steps, for any optimizer.
     # None keeps resampling; 0 fixes it from the start. Requires 0 <= N < steps.
     # Gnome then draws fresh auxiliary subsets; engdw_fixed=True takes precedence.
-    'fix_after': 50000,
-    'n_pde': 2000,
+    'fix_after': None,
+    'n_pde': 3000,
     'n_ic': 100,
     'n_bc': 100,  # Total on the unit sphere; resampled until fix_after.
     # Local six-input tanh MLP; depth counts all linear layers.
-    'hidden': 96,
-    'depth': 6,
+    'hidden': 76,
+    'depth': 8,
     'dtype': 'float64',  # 'float64' falls back to CPU on MPS.
     # Fixed uniform time/ball-volume points for relative L2; independent of training RNG.
     'n_eval': 30000,
     'eval_seed': 1234,
     'diagnostics_every': 0,  # Gnome only; 0 disables optimizer diagnostics.
     'diagnostics_params': None,
-    'log_every': 200,  # Final metrics are always evaluated, including when 0.
+    'log_every': 100,  # Final metrics are always evaluated, including when 0.
     'runs_dir': 'runs',
     'quiet': False,
     'optimizers': {
@@ -48,8 +48,8 @@ CONFIG = {
         'gnome': {
             'partition_residuals': False,
             'aux_frac': 0.1,
-            'lr': 0.01,
-            'trust_region': 0.04,
+            'lr': 1e-2,
+            'trust_region': 0.03,
             'eps': 1e-12,
             'beta1': 0.99,
             'beta2': 0.99,
@@ -64,7 +64,7 @@ CONFIG = {
             'weight_decay': 1e-08,
             'warmup_steps': 200,
             'cosine_decay': 0.0,
-            'soap_steps': 30000,
+            'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
         },

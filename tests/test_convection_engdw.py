@@ -123,6 +123,7 @@ def test_training_and_metadata(tmp_path, monkeypatch, optimizer, embed):
         records = [json.loads(line) for line in file]
     meta = records[0]["hyperparameters"]
     assert meta["weights"] == args.weights
+    assert meta["init_bound"] == args.init_bound
     assert meta["sampling"] == "resample_each_step"
     assert meta["blocks"] == (["pde", "ic", "bc"] if embed == "none" else ["pde", "ic"])
     if optimizer == "engdw":

@@ -220,7 +220,28 @@ uv run python -m experiments.pinns.heat2d_pinn
 uv run python -m experiments.pinns.heat5d_pinn
 # Edit experiments/configs/pinns/navier_stokes_pinn.py: optimizer='gnome', steps=200000
 uv run python -m experiments.pinns.navier_stokes_pinn
+# Edit experiments/configs/pinns/lid_driven_cavity_pinn.py: optimizer='gnome', re=5000
+uv run --extra experiments -m experiments.pinns.lid_driven_cavity_pinn
+# Edit experiments/configs/pinns/ks_pinn.py: regime, t_start, and t_end
+uv run --extra experiments -m experiments.pinns.ks_pinn
 ```
+
+`lid_driven_cavity_pinn.py` is the steady cavity at Re = 5000 from
+[Wang et al., Table 3](https://arxiv.org/html/2502.00604v2). The top wall uses
+their smoothed lid with `C0=50`; the other walls are no-slip. Relative L2
+scores velocity magnitude against a cached vorticity-streamfunction reference,
+generated on first use. The loss pins `p(0, 0) = 0` because pressure is only
+fixed up to a constant. The network, batch sizes, and static block weights are local defaults.
+Reaching the paper's 3.99e-2 SOAP figure also requires its PirateNet trunk
+and gradient-norm balancing.
+
+`ks_pinn.py` is the one-dimensional Kuramoto–Sivashinsky equation from
+[Wang, Sankaran, and Perdikaris](https://arxiv.org/abs/2203.07404). `regime`
+selects the regular or chaotic coefficients and initial condition. `t_start`
+and `t_end` set the training window without changing those coefficients. The
+default periodic embedding enforces the spatial period, and the loss is the
+PDE residual plus the initial condition over that whole window. A Fourier
+ETDRK4 reference is generated from physical time zero on first use.
 
 Heat 2D implements the benchmark from [Wang et al., Table 2](https://arxiv.org/html/2502.00604v2#S5.T2).
 Here "2D" counts time and one spatial coordinate: `u_t = 0.25 u_xx` on
@@ -248,6 +269,22 @@ The sample count, seed, and `eval_sampling="fixed_uniform"` are recorded in logs
 It supports Gnome, SOAP, AdamW, and ENGD-W using the existing heat workflow.
 Architecture, training budgets, and equal PDE/IC/BC loss weights are local
 choices; the K-FAC paper supplies the benchmark problem.
+
+`fokker_planck9d_pinn.py` implements the **nine-spatial-dimensional logarithmic
+Fokker–Planck equation** from the same paper. Inputs are `(t, x1, ..., x9)`,
+with time in `[0, 1]` and each spatial coordinate in `[-5, 5]`. The unknown is
+the log-density of an isotropic Ornstein–Uhlenbeck process,
+`q_t = 9/2 + (1/2) ∇q·x + ||∇q||² + Δq`, and the exact density is
+`Normal(0, v(t) I)` with `v(t) = exp(-t) + 2(1 - exp(-t))`. The loss is the
+PDE residual plus the initial condition; the cube faces have no boundary
+condition. Relative L2 uses 30,000 fixed uniform points and `eval_seed=1234`.
+Batch counts match the paper (`n_pde=3000`, `n_ic=1000`). The uniform MLP and
+step budget are local, and batches are redrawn every step.
+
+```bash
+# Edit experiments/configs/pinns/fokker_planck9d_pinn.py: optimizer='gnome', dtype='float64'
+uv run python -m experiments.pinns.fokker_planck9d_pinn
+```
 
 `heat_6d.py` uses six inputs `(t, x1, x2, x3, x4, x5)` for a
 forced heat equation on the 5D unit ball with time in `[0,1]`. Its exact

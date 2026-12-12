@@ -124,7 +124,7 @@ def build_embedding(name: str, embed_dim: int = 32, embed_scale: float = 1.0) ->
 
 
 def build_model(arch: str, embed: nn.Module, hidden: int, depth: int,
-                fuse_every: int = 0) -> nn.Module:
+                fuse_every: int = 0, init_bound: float = 1.0) -> nn.Module:
     """``(t, x) → u``. The input embedding is whatever ``embedding`` selects.
 
     ``fused`` and ``fused-modified`` are the same function classes as ``mlp``
@@ -133,15 +133,15 @@ def build_model(arch: str, embed: nn.Module, hidden: int, depth: int,
     ``--fuse-every 1`` is the control for both.
     """
     if arch == "mlp":
-        return MLP(embed, hidden=hidden, depth=depth)
+        return MLP(embed, hidden=hidden, depth=depth, init_bound=init_bound)
     if arch == "modified":
-        return ModifiedMLP(embed, hidden=hidden, depth=depth)
+        return ModifiedMLP(embed, hidden=hidden, depth=depth, init_bound=init_bound)
     if arch == "fused":
         return FusedMLP(embed, hidden=hidden, depth=depth,
-                        fuse_every=fuse_every)
+                        fuse_every=fuse_every, init_bound=init_bound)
     if arch == "fused-modified":
         return FusedModifiedMLP(embed, hidden=hidden, depth=depth,
-                                fuse_every=fuse_every)
+                                fuse_every=fuse_every, init_bound=init_bound)
     raise ValueError(f"unknown arch: {arch}")
 
 
@@ -468,6 +468,7 @@ def train(args: argparse.Namespace) -> str:
     model = build_model(
         args.arch, build_embedding(args.embedding, args.embed_dim, args.embed_scale),
         args.hidden, args.depth, args.fuse_every,
+        init_bound=args.init_bound,
     ).to(device)
     if args.optimizer == "engdw":
         residual_fn, jacobian_fn = make_engdw_functions(
@@ -514,6 +515,7 @@ def train(args: argparse.Namespace) -> str:
         "steps": args.steps,
         "beta": args.beta,
         "arch": args.arch,
+        "init_bound": args.init_bound,
         "fuse_every": getattr(model, "chunks", None),
         "embed": args.embedding,
         "blocks": ["pde", "ic", "bc"] if use_bc else ["pde", "ic"],

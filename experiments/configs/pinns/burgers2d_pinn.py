@@ -13,7 +13,7 @@ CONFIG = {
     # Interior collocation points per step. The paper does not state this for the 2D viscous
     # case, so the default is inherited from burgers_pinn. The front is only 2nu=0.008 thick, so
     # this is the knob most likely to set the accuracy floor — sweep it first.
-    'n_pde': 6000,
+    'n_pde': 4000,
     # Initial-condition points per step (t=0).
     'n_ic': 200,
     # Boundary points per step, spread over all four spatial faces of the unit square.
@@ -26,7 +26,7 @@ CONFIG = {
     # MLP width. Default 20 reproduces the paper's 3881 parameters with depth 11.
     'hidden': 48,
     # Total linear layers (paper: 10 hidden + output).
-    'depth': 8,
+    'depth': 5,
     # float64 is likely needed to approach the paper's 5.8e-7: second-order autodiff on a
     # 0.008-thick front hits a ~1e-5 floor in float32. MPS has no float64 and falls back to CPU.
     # Choices: 'float32', 'float64'. ENGD-W and SOAP + SS-Broyden always use float64.
@@ -45,7 +45,7 @@ CONFIG = {
     'diagnostics_params': None,
     # Log a val entry (running train mean + per-term diagnostics on a fresh probe batch) every N
     # steps.
-    'log_every': 5,
+    'log_every': 10,
     'runs_dir': 'runs',
     'quiet': False,
     # Each optimizer keeps its own hyperparameters and learning-rate schedule.
@@ -67,10 +67,10 @@ CONFIG = {
         'gnome': {
             'partition_residuals': False,
             'aux_frac': 0.1,
-            'lr': 0.05,
+            'lr': 0.02,
             'trust_region': 0.02,
             'eps': 1e-12,
-            'beta1': 0.98,
+            'beta1': 0.99,
             'beta2': 0.99,
             'weight_decay': 1e-08,
             'warmup_steps': 200,
@@ -92,7 +92,7 @@ CONFIG = {
             'engdw_momentum': 0.0,
             'engdw_line_search': True,
             'engdw_chunk': 32,
-            'engdw_fixed': False,
+            'engdw_fixed': True,
             'lr': 0.05,
         },
     },

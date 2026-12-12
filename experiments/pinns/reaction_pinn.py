@@ -135,19 +135,20 @@ def build_model(
     hidden: int,
     depth: int,
     fuse_every: int = 0,
+    init_bound: float = 1.0,
 ) -> nn.Module:
     """Build ``(t, x) -> u`` with the shared experiment architectures."""
     if arch == "mlp":
-        return MLP(embed, hidden=hidden, depth=depth)
+        return MLP(embed, hidden=hidden, depth=depth, init_bound=init_bound)
     if arch == "modified":
-        return ModifiedMLP(embed, hidden=hidden, depth=depth)
+        return ModifiedMLP(embed, hidden=hidden, depth=depth, init_bound=init_bound)
     if arch == "fused":
         return FusedMLP(
-            embed, hidden=hidden, depth=depth, fuse_every=fuse_every
+            embed, hidden=hidden, depth=depth, fuse_every=fuse_every, init_bound=init_bound
         )
     if arch == "fused-modified":
         return FusedModifiedMLP(
-            embed, hidden=hidden, depth=depth, fuse_every=fuse_every
+            embed, hidden=hidden, depth=depth, fuse_every=fuse_every, init_bound=init_bound
         )
     raise ValueError(f"unknown architecture: {arch}")
 
@@ -479,6 +480,7 @@ def train(args: argparse.Namespace) -> str:
         args.hidden,
         args.depth,
         args.fuse_every,
+        init_bound=args.init_bound,
     ).to(device)
     if args.optimizer == "engdw":
         residual_fn, jacobian_fn = make_engdw_functions(
@@ -531,6 +533,7 @@ def train(args: argparse.Namespace) -> str:
         "steps": args.steps,
         "rho": args.rho,
         "arch": args.arch,
+        "init_bound": args.init_bound,
         "fuse_every": getattr(model, "chunks", None),
         "embed": args.embedding,
         "blocks": ["pde", "ic", "bc"] if use_bc else ["pde", "ic"],

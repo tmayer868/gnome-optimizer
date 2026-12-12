@@ -1,0 +1,89 @@
+{
+  "baseline_path": "experiments/reference_solutions/allen_cahn_highres.mat",
+  "baseline_sha256": "dc6b9aaa677380760df5878c0787f3dabca2e5116a361207ec8c6f8870a746e5",
+  "baseline_modes": 4095,
+  "time_samples": 201,
+  "time_range": [
+    0.0,
+    1.0
+  ],
+  "prior_2047_vs_4095": {
+    "rel_l2_excluding_t0": 5.847941566162602e-07,
+    "rel_l2_t_ge_0p1": 1.5147578566925467e-07,
+    "max_per_time_rel_l2_excluding_t0": 7.295494915232339e-06
+  },
+  "standard": {
+    "path": "experiments/reference_solutions/allen_cahn_highres_8191.mat",
+    "rtol": 2e-11,
+    "atol": 2e-13,
+    "nfev": 50309,
+    "elapsed_seconds": 34.693840833992,
+    "vs_4095": {
+      "rel_l2_excluding_t0": 1.4473751523329823e-07,
+      "rel_l2_t_ge_0p1": 3.781839872542315e-08,
+      "max_per_time_rel_l2_excluding_t0": 1.7782760819577524e-06,
+      "rel_l2_full_saved_grid_exact_t0": 1.5018065417164885e-07,
+      "worst_time_excluding_t0": 0.005,
+      "max_abs_excluding_t0": 2.298395194122449e-05
+    },
+    "sha256": "7e54dccb5ba7f7fecdbc7627f371e94a045f6a9282569c447080fdf24fd3bd1f"
+  },
+  "tight": {
+    "path": "experiments/reference_solutions/allen_cahn_highres_8191_tight.mat",
+    "rtol": 2e-13,
+    "atol": 2e-15,
+    "nfev": 50357,
+    "elapsed_seconds": 34.45609495800454,
+    "vs_4095": {
+      "rel_l2_excluding_t0": 1.4473751523106638e-07,
+      "rel_l2_t_ge_0p1": 3.781839872334462e-08,
+      "max_per_time_rel_l2_excluding_t0": 1.7782760819584988e-06,
+      "rel_l2_full_saved_grid_exact_t0": 1.501806541780076e-07,
+      "worst_time_excluding_t0": 0.005,
+      "max_abs_excluding_t0": 2.2983951958432947e-05
+    },
+    "sha256": "1a74c76cbc1cccecdd46aaefa50a32e85702e8c0928628869a2b71dddd579b2c"
+  },
+  "time_tolerance_check_8191": {
+    "rel_l2_excluding_t0": 4.8200962201867956e-14,
+    "rel_l2_t_ge_0p1": 4.8239960507089116e-14,
+    "max_per_time_rel_l2_excluding_t0": 1.0339410936524833e-13,
+    "rel_l2_full_saved_grid_exact_t0": 4.816345337662212e-14,
+    "worst_time_excluding_t0": 0.51,
+    "max_abs_excluding_t0": 3.1652458432063213e-13
+  },
+  "validation": {
+    "baseline_unchanged": true,
+    "standard": {
+      "shape": [
+        201,
+        8192
+      ],
+      "dtype": "torch.float64",
+      "initial_max_abs_error": 0.0,
+      "periodic_endpoint_max_abs_difference": 0.0
+    },
+    "tight": {
+      "shape": [
+        201,
+        8192
+      ],
+      "dtype": "torch.float64",
+      "initial_max_abs_error": 0.0,
+      "periodic_endpoint_max_abs_difference": 0.0
+    }
+  },
+  "tight_vs_baseline_on_original_saved_grid_rel_l2": 1.55527286251202e-07,
+  "heuristic_spatial_error_estimate": {
+    "delta_ratio": 4.040377200635681,
+    "approximate_order": 2.0144899860671077,
+    "remaining_8191_rel_l2_excluding_t0": 4.760511794418295e-08,
+    "assumption": "Successive near-doublings continue the observed asymptotic convergence; estimate only, not a bound."
+  },
+  "methodology": {
+    "spatial_comparison": "Fourier-resample the existing 4095-point solution onto the 8191-point grid; exclude t=0 for convergence diagnostics.",
+    "full_saved_grid_comparison": "Use the fine analytic initial values at t=0, and duplicate the periodic endpoint as in runner evaluation.",
+    "time_tolerance_check": "Compare 8191-point solutions at rtol/atol 2e-11/2e-13 and 2e-13/2e-15.",
+    "training_default_changed": false
+  }
+}

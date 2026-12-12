@@ -8,7 +8,10 @@ relative path here. For example:
 | `experiments.viewer` | `experiments/configs/viewer.py` |
 | `experiments.pinns.allen_cahn_pinn` | `experiments/configs/pinns/allen_cahn_pinn.py` |
 | `experiments.pinns.heat5d_pinn` (four spatial dimensions plus time) | `experiments/configs/pinns/heat5d_pinn.py` |
+| `experiments.pinns.fokker_planck9d_pinn` (nine spatial dimensions plus time) | `experiments/configs/pinns/fokker_planck9d_pinn.py` |
 | `experiments.pinns.heat_6d` (five spatial dimensions in a unit ball plus time) | `experiments/configs/pinns/heat_6d.py` |
+| `experiments.pinns.lid_driven_cavity_pinn` (steady cavity, Re=5000) | `experiments/configs/pinns/lid_driven_cavity_pinn.py` |
+| `experiments.pinns.ks_pinn` (Kuramoto–Sivashinsky, regular or chaotic) | `experiments/configs/pinns/ks_pinn.py` |
 | `experiments.resnets.cub200` | `experiments/configs/resnets/cub200.py` |
 | `experiments.transformers.cub200_vit` | `experiments/configs/transformers/cub200_vit.py` |
 | `experiments.tabular.covertype` | `experiments/configs/tabular/covertype.py` |
@@ -50,6 +53,14 @@ CONFIG = {
 
 For example, edit `CONFIG["optimizers"]["gnome"]["lr"]` to tune only Gnome.
 
+Reaction and convection expose top-level `init_bound=3.0`. This sets the
+`FusedLinear` weight-and-bias initialization range to
+`[-init_bound / sqrt(fan_in), init_bound / sqrt(fan_in)]`; the class default is
+`1.0`. The setting applies to all four architectures, also scaling the existing
+initialization of grouped hidden-layer blocks while retaining their zero biases.
+It is independent of optimizer selection, must be finite and positive, and is
+recorded in run metadata.
+
 Reaction, convection, and Allen–Cahn expose Gnome's EMA basis-update ablation
 as `CONFIG["optimizers"]["gnome"]["basis_transport"]`. Choose
 `"overlap"` (default) for squared-overlap curvature transport or
@@ -66,6 +77,12 @@ boundary-derivative residuals for Allen–Cahn. Set this option to `False` to us
 one surrogate over the entire stacked residual. Other optimizers ignore it;
 run metadata records whether partitioning is active.
 
+The lid-driven cavity exposes top-level `re`, `lid_c0`, and `reference_n`,
+plus `weights` in the order continuity, x-momentum, y-momentum, `bc_u`,
+`bc_v`, and the origin pressure gauge. `n_bc` is the count on each of the
+four walls. `optimizers["gnome"]["partition_residuals"]` defaults to `True`,
+so those six blocks keep separate curvature contributions.
+
 KdV exposes top-level `weights=[1.0, 1.0, 1.0]` in PDE/IC/BC order,
 and `optimizers["gnome"]["partition_residuals"]` (default `False`).
 Its boundary block combines periodic residuals for `u`, `u_x`,
@@ -73,6 +90,16 @@ and `u_xx`, so the partition sizes are
 `[n_pde_aux, n_ic_aux, 3 * n_bc_aux]`. The BC weight multiplies the mean
 over that entire block. Weights apply to all optimizers, including ENGD and the
 L-BFGS refinement; per-term diagnostic MSEs remain unweighted.
+
+Kuramoto–Sivashinsky exposes `regime` (`regular` or `chaotic`), optional
+overrides `alpha`, `beta`, `gamma`, `x_min`, and `x_max` (`None` uses the
+regime), and an independent window `t_start`, `t_end`. `weights` is
+`[PDE, IC, BC]`. The periodic and Fourier embeddings drop the boundary block;
+`embedding='none'` keeps one block of `u`, `u_x`, `u_xx`, and `u_xxx`, with
+partition sizes `[n_pde_aux, n_ic_aux, 4 * n_bc_aux]`.
+`optimizers["gnome"]["partition_residuals"]` defaults to `True`.
+`reference_modes`, `reference_dt`, and `reference_n_t` control the Fourier
+ETDRK4 cache. The solve always starts at physical time 0.
 
 KdV also supports top-level `float64_after=N`: run N steps in float32,
 then finish in float64 with the existing optimizer state and learning-rate

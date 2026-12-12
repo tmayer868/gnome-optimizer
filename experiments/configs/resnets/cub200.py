@@ -5,7 +5,7 @@ None keeps an existing automatic/default-dependent setting where supported.
 
 CONFIG = {
     # Gnome only: build the basis from the main gradient; keep surrogate curvature.
-    'use_soap_basis': True,
+    'use_soap_basis': False,
     # Gnome only: 'overlap' (squared-overlap) or 'soap' (permutation).
     'basis_transport': 'overlap',
     # Choices: 'gnome_fisher', 'gnome_hutchinson', 'soap', 'adamw'.

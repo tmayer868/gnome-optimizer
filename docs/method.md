@@ -192,7 +192,7 @@ The estimator is unbiased at every batch size. $K$ controls **variance**, not bi
 
 The explicit per-sample sum is the uniform notation that handles all four loss modes in §5. For MSE and BCE, $A_k$ is diagonal (either constant or a per-element function of detached logits), and the sum collapses into a single inner product over `(batch × output_dim)` axes. Both losses can be written in batched-tensor form. For CCE, $A_k$ varies per sample through the softmax probabilities $p_k$, so the sum is genuinely a per-sample operation.
 
-So the entire construction reduces to: **given a loss, write down a closed-form square root $A$ of its output Hessian.** Section 5 collects $A$ for each loss family. The optimizer exposes four modes via the `loss=` argument: `'mse'`, `'bce_hutchinson'`, `'cce'`, and `'cce_hutchinson'`. BCE intentionally has only the Hutchinson construction; there is no separate sampling variant.
+So the entire construction reduces to: **given a loss, write down a closed-form square root $A$ of its output Hessian.** Section 5 collects $A$ for each loss family. The optimizer exposes five modes via the `loss=` argument: `'mse'`, `'bce_hutchinson'`, `'cce'`, `'cce_hutchinson'`, and `'relative_l2'`. BCE intentionally has only the Hutchinson construction; there is no separate sampling variant.
 
 - **MSE**: $H_y = 2I$, so $A = \sqrt 2 \, I$.
 - **BCE**: $H_y = \mathrm{diag}(p(1-p))$, so $A = \mathrm{diag}\!\big(\sqrt{p(1-p)}\big)$.
@@ -319,6 +319,42 @@ so the outer products have the correct GGN expectation with no explicit factoriz
 
 1. **Broadcasting.** Random probes must be independent per (sample, class). Sharing one $K_c$-vector across the batch makes $\mathbb{E}[R_n R_m^\top] = I \ne 0$ for $n \ne m$, injecting a covariance bias between unrelated samples that destroys the batched-GGN identity.
 2. **BatchNorm.** The per-sample GGN sum assumes the Jacobian of sample $n$ does not depend on sample $m$. BatchNorm couples the forward pass across the batch dim, breaking the block-diagonal structure of the true batched Hessian. Use GroupNorm or LayerNorm in any architecture trained under `'cce'` or `'cce_hutchinson'`.
+
+### 5.4 Smoothed relative L2
+
+`loss='relative_l2'` uses a dimensionless threshold
+`relative_l2_smoothing = tau > 0` (default `1e-4`), independent of optimizer
+`eps`. For each sample, flatten all non-batch output dimensions and define
+$a=\|y\|_2$, $r=\hat y-y$, $u=r/a$, and
+$h=\sqrt{u^\top u+\tau^2}$. The main loss averages
+
+$$
+\ell=h-\tau=\frac{u^\top u}{h+\tau}
+$$
+
+over samples. This is a smooth approximation to ordinary relative L2,
+with zero loss and gradient at an exact fit. The implementation uses the
+rationalized expression to avoid cancellation near zero. Every target must
+have a finite, nonzero norm; a zero target makes relative error undefined.
+
+The output Hessian and its square-root action on an independent Rademacher
+probe $z$ are
+
+$$
+H=\frac{1}{a^2h}\left(I-\frac{uu^\top}{h^2}\right),
+\qquad
+Az=\frac{1}{a\sqrt h}
+\left(z-\frac{u(u^\top z)}{h(h+\tau)}\right).
+$$
+
+This factor satisfies $AA^\top=H$ even at $r=0$, where
+$H=I/(a^2\tau)$. It needs only linear output-space work and storage despite
+the dense Hessian. Construct the scalar surrogate as
+$S=K^{-1/2}\sum_k\hat y_k^\top\operatorname{detach}(A_kz_k)$,
+using actual auxiliary targets, independent probes, and the same global
+normalization under partitioning. Its gradient outer product is an unbiased
+GGN estimator for the **smoothed** training objective, not the unsmoothed
+norm. Ordinary unsmoothed relative L2 remains the evaluation metric in Darcy.
 
 ## 6. The full step
 

@@ -41,7 +41,7 @@ CONFIG = {
     'beta2': .99,
     'eps': 1e-12,
     'shampoo_beta': 0.99,
-    'precondition_frequency': 1,
+    'precondition_frequency': 5,
     'max_precond_dim': 4096,
     # Gnome relative L2 trust radius; 0 disables
     'trust_region': 1.0,

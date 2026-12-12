@@ -27,10 +27,10 @@ CONFIG = {
     # ETDRK4 substeps per 0.005 reference-output interval.
     'reference_substeps': 20,
     # Network width.
-    'hidden': 128,
+    'hidden': 55,
     # Network depth: Linear-layer count for arch mlp, number of gated hidden layers for arch
     # modified.
-    'depth': 8,
+    'depth': 6,
     # Run in double precision on CPU. ENGD-W forces float64: the energy-metric
     # Gauss-Newton solve targets accuracy the float32 floor (~1e-6) can't express. Forces
     # device=cpu (MPS has no float64).
@@ -67,8 +67,8 @@ CONFIG = {
         'gnome': {
             'partition_residuals': False,
             'aux_frac': 0.1,
-            'lr': 0.03,
-            'trust_region': 0.05,
+            'lr': 0.05,
+            'trust_region': 0.03,
             'eps': 1e-12,
             'beta1': 0.99,
             'beta2': 0.99,
@@ -83,7 +83,7 @@ CONFIG = {
             'weight_decay': 1e-08,
             'warmup_steps': 200,
             'cosine_decay': 0.0,
-            'soap_steps': 30000,
+            'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
         },

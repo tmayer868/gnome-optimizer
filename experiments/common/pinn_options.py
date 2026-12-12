@@ -58,6 +58,8 @@ def build_embedding(name, n_inputs, *, spatial_dims, length=1.0,
 def validate_options(args):
     if args.steps < 1:
         raise ValueError("steps must be positive")
+    if hasattr(args, "init_bound") and (not math.isfinite(args.init_bound) or args.init_bound <= 0):
+        raise ValueError("init_bound must be finite and positive")
     if args.fix_after is not None and not 0 <= args.fix_after < args.steps:
         raise ValueError("fix_after must satisfy 0 <= fix_after < steps, or be None")
     if args.embed_dim < 2 or args.embed_dim % 2:
