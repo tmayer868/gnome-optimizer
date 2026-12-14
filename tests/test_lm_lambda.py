@@ -6,6 +6,23 @@ import torch
 from gnome import Gnome
 
 
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+@pytest.mark.parametrize("warm_start", [False, True])
+def test_spectral_tensor_with_device_radius(device, warm_start):
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("MPS unavailable")
+
+    # Construct an active constraint with a known root on a 5D FNO weight.
+    m = torch.linspace(-0.01, 0.01, 4096, dtype=torch.float64).reshape(8, 8, 8, 4, 2)
+    v = 0.1 + 20 * m.abs()
+    expected = 0.4
+    radius = (m / (v + expected)).norm().to(device=device, dtype=torch.float32)
+    previous = radius.new_tensor(0.35) if warm_start else None
+    lam = Gnome._lm_lambda(m.float().to(device), v.float().to(device),
+                           radius, 1e-12, lam_prev=previous)
+    torch.testing.assert_close(lam, radius.new_tensor(expected), rtol=2e-6, atol=0)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("eps", [1e-12, 1e-18])
 @pytest.mark.parametrize("warm_start", [False, True])

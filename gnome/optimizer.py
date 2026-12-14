@@ -181,6 +181,14 @@ def _prefer_cpu(t: torch.Tensor) -> bool:
     return t.device.type == "mps"
 
 
+def _trust_l2_norm(t: torch.Tensor) -> torch.Tensor:
+    # MPS vector_norm is particularly slow on large, high-rank tensors.
+    # Keep the native reduction for other backends and low-precision inputs.
+    if t.device.type == "mps" and t.dtype == torch.float32:
+        return t.square().sum().sqrt()
+    return t.norm()
+
+
 def _rademacher_like(t: torch.Tensor) -> torch.Tensor:
     """Independent ±1 Rademacher samples, same shape/dtype/device as ``t``.
 
@@ -1059,7 +1067,7 @@ class Gnome(Optimizer):
         at the bracket floor. The normalized correction also avoids forming
         a ``phi²`` numerator.
         """
-        gn = m.norm()
+        gn = _trust_l2_norm(m)
         ratio = gn / T
 
         # Analytic bracket from vmin <= v_i <= vmax.
@@ -1074,7 +1082,7 @@ class Gnome(Optimizer):
         for _ in range(iters):
             d = v + lam
             u = m / d
-            phi = u.norm().clamp_min(1e-30)
+            phi = _trust_l2_norm(u).clamp_min(1e-30)
             slope = ((u / phi).square() / d).sum().clamp_min(1e-30)
             lam = (lam + (phi / T - 1.0) / slope).clamp(lo, hi)
 
@@ -1321,9 +1329,7 @@ class Gnome(Optimizer):
 
         if "initial_sq_norm" not in state:
             norm_sq = p.detach().square().sum()
-            if norm_sq == 0:
-                norm_sq = norm_sq.new_tensor(1.0)
-            state["initial_sq_norm"] = norm_sq
+            state["initial_sq_norm"] = torch.where(norm_sq == 0, 1.0, norm_sq)
 
         if "step" not in state:
             state["step"] = 0
@@ -1398,9 +1404,8 @@ class Gnome(Optimizer):
         if trust_radius is None:
             lam = eps
         else:
-            T = trust_radius * math.sqrt(
-                10 + p.square().sum() # 10 + p.square().sum()  p.numel()
-            )
+            # Keep the radius on device. math.sqrt would synchronize once per tensor.
+            T = trust_radius * (10 + p.square().sum()).sqrt()
             lam = self._lm_lambda(grad_hat, gnd_hat, T, eps,
                                   lam_prev=state.get("lm_lambda"))
         state["lm_lambda"] = lam

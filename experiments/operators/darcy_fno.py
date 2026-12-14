@@ -1,10 +1,9 @@
-"""Supervised FNO optimizer benchmark on the original Darcy .mat splits."""
+"""Supervised FNO and D-SENO benchmarks on the original Darcy .mat splits."""
 
 from __future__ import annotations
 
 import math
 import time
-
 
 import torch
 from torch import nn
@@ -65,6 +64,66 @@ class DarcyFNO(nn.Module):
         return self.project(x[..., :h, :w]).squeeze(1)
 
 
+class DilatedSEBlock(nn.Module):
+    """D-SENO residual block with a full-width squeeze-excitation gate."""
+
+    def __init__(self, width, dilation):
+        super().__init__()
+        self.spatial = nn.Sequential(
+            nn.Conv2d(width, width, 3, dilation=dilation, padding=dilation),
+            nn.GELU(),
+            nn.Conv2d(width, width, 5, dilation=dilation, padding=2 * dilation, bias=False),
+        )
+        self.gate = nn.Sequential(
+            nn.Conv2d(width, width, 1), nn.GELU(),
+            nn.Conv2d(width, width, 1), nn.Sigmoid(),
+        )
+
+    def forward(self, x):
+        features = self.spatial(x)
+        weights = self.gate(features.mean(dim=(-2, -1), keepdim=True))
+        return F.gelu(x + features * weights)
+
+
+class DarcyDSENO(nn.Module):
+    """Chauhan et al., D-SENO (TMLR 2026), Darcy architecture."""
+
+    def __init__(self, width, dilations):
+        super().__init__()
+        self.stem = nn.Conv2d(3, width, 1)
+        self.blocks = nn.Sequential(*(DilatedSEBlock(width, d) for d in dilations))
+        self.head = nn.Sequential(nn.Conv2d(width, 128, 1), nn.GELU(), nn.Conv2d(128, 1, 1))
+
+    def forward(self, coeff):
+        h, w = coeff.shape[-2:]
+        # The reference uses meshgrid's xy convention (column before row).
+        x = torch.linspace(0, 1, w, device=coeff.device, dtype=coeff.dtype)
+        y = torch.linspace(0, 1, h, device=coeff.device, dtype=coeff.dtype)
+        inputs = torch.stack((coeff, x.expand_as(coeff), y[:, None].expand_as(coeff)), dim=1)
+        return self.head(self.blocks(self.stem(inputs))).squeeze(1)
+
+
+class NormalizedDarcy(nn.Module):
+    """Use training-only spatial statistics and expose predictions in pressure units."""
+
+    def __init__(self, model, train):
+        super().__init__()
+        self.model = model
+        for name, field in zip(("coeff", "pressure"), train):
+            self.register_buffer(f"{name}_mean", field.mean(dim=0))
+            self.register_buffer(f"{name}_scale", field.std(dim=0) + 1e-5)
+
+    def forward(self, coeff):
+        standardized = (coeff - self.coeff_mean) / self.coeff_scale
+        return self.model(standardized) * self.pressure_scale + self.pressure_mean
+
+
+def build_model(args):
+    if args.arch == "dseno":
+        return DarcyDSENO(args.dseno_width, args.dseno_dilations)
+    return DarcyFNO(args.width, args.modes, args.layers)
+
+
 def load_split(path, count, stride, dtype):
     from scipy.io import loadmat
 
@@ -80,15 +139,24 @@ def load_split(path, count, stride, dtype):
 
 
 @torch.no_grad()
-def evaluate(model, data, batch_size):
+def evaluate(model, data, batch_size, *, loss=None, relative_l2_smoothing=1e-4):
+    """Evaluate a split, optionally including the configured training objective."""
     relative = 0.0
     squared = 0.0
+    loss_sum = 0.0
     for coeff, target in zip(*(field.split(batch_size) for field in data)):
-        error = (model(coeff) - target).flatten(1)
+        pred = model(coeff)
+        error = (pred - target).flatten(1)
         target_norm = target.flatten(1).norm(dim=1).clamp_min(torch.finfo(target.dtype).tiny)
         relative += (error.norm(dim=1) / target_norm).sum().item()
         squared += error.square().sum().item()
-    return {"rel_l2": relative / len(data[0]), "mse": squared / data[1].numel()}
+        if loss is not None:
+            # Weight the last, possibly shorter batch by its example count.
+            loss_sum += training_loss(pred, target, loss, relative_l2_smoothing).item() * len(target)
+    metrics = {"rel_l2": relative / len(data[0]), "mse": squared / data[1].numel()}
+    if loss is not None:
+        metrics["loss"] = loss_sum / len(data[0])
+    return metrics
 
 
 def training_loss(pred, target, loss="mse", relative_l2_smoothing=1e-4):
@@ -124,10 +192,17 @@ def refinement_step(opt, model, data, batch_size, loss="mse", relative_l2_smooth
 def parse_args(argv=None):
     p = ConfigParser(__file__)
     args = p.parse_args(argv)
-    for name in ("n_train", "n_test", "stride", "width", "modes", "layers", "steps",
-                 "batch_size", "aux_size", "ssbroyden_max_params"):
+    dimensions = ("width", "modes", "layers") if args.arch == "fno" else ("dseno_width",)
+    for name in ("n_train", "n_test", "stride", "steps", "batch_size", "aux_size",
+                 "ssbroyden_max_params", *dimensions):
         if getattr(args, name) < 1:
             p.error(f"{name} must be positive")
+    if args.arch == "dseno" and min(args.dseno_dilations) < 1:
+        p.error("dseno_dilations must be positive")
+    if args.normalize is None:
+        args.normalize = args.arch == "dseno"
+    if args.normalize and args.n_train < 2:
+        p.error("normalization requires at least two training examples")
     if args.lr <= 0:
         p.error("lr must be positive")
     if args.relative_l2_smoothing <= 0:
@@ -177,31 +252,45 @@ def build_optimizer(model, args):
     return optimizer, scheduler
 
 
+def resolve_device(name, dtype):
+    if name == "auto":
+        if torch.cuda.is_available():
+            name = "cuda"
+        elif dtype == torch.float32 and torch.backends.mps.is_available():
+            name = "mps"
+        else:
+            name = "cpu"
+    if name == "mps" and dtype == torch.float64:
+        print("MPS does not support float64; using CPU.", flush=True)
+        name = "cpu"
+    return torch.device(name)
+
+
 def run(args):
     torch.manual_seed(args.seed)
     sampler = torch.Generator().manual_seed(args.seed)
     hybrid = args.optimizer == "soap+ssbroyden"
     dtype = torch.float64 if hybrid else getattr(torch, args.dtype)
-    device_name = args.device
-    if device_name == "auto":
-        device_name = "cuda" if torch.cuda.is_available() else "cpu"
-    device = torch.device(device_name)
-    model = DarcyFNO(args.width, args.modes, args.layers).to(device=device, dtype=dtype)
+    device = resolve_device(args.device, dtype)
+    model = build_model(args)
     n_params = sum(p.numel() for p in model.parameters())
     hessian_bytes = 8 * n_params**2 if hybrid else None
     if hybrid:
         if n_params > args.ssbroyden_max_params:
             raise ValueError(f"SSBroyden would store a {hessian_bytes / 2**30:.2f} GiB inverse Hessian "
-                             f"for {n_params:,} parameters, before temporaries. Try "
-                             "width=8, modes=3, layers=2, or raise ssbroyden_max_params explicitly.")
+                             f"for {n_params:,} parameters, before temporaries. Try a smaller "
+                             "model or raise ssbroyden_max_params explicitly.")
         ssbroyden_class()
     train = load_split(args.train_mat, args.n_train, args.stride, dtype)
     test = load_split(args.test_mat, args.n_test, args.stride, dtype)
     grid = train[0].shape[-2:]
     if grid != test[0].shape[-2:]:
         raise ValueError("training and test grids must match")
-    if 2 * args.modes > grid[0] + 6 or args.modes > (grid[1] + 6) // 2 + 1:
+    if args.arch == "fno" and (2 * args.modes > grid[0] + 6 or args.modes > (grid[1] + 6) // 2 + 1):
         raise ValueError("Fourier modes do not fit the padded grid")
+    if args.normalize:
+        model = NormalizedDarcy(model, train)
+    model = model.to(device=device, dtype=dtype)
     train, test = (tuple(field.to(device) for field in split) for split in (train, test))
 
     optimizer, scheduler = build_optimizer(model, args)
@@ -215,16 +304,25 @@ def run(args):
     if device.type == "cuda":
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
+    if device.type == "mps":
+        torch.mps.synchronize()
+    print(f"device={device} | dtype={dtype} | arch={args.arch} | parameters={n_params:,} "
+          f"| normalize={args.normalize}", flush=True)
     start = time.perf_counter()
     with RunLogger("darcy_fno", args.optimizer, args.seed, settings, runs_dir=args.runs_dir) as log:
         def report(step):
+            train_metrics = evaluate(model, train, args.batch_size, loss=args.loss,
+                                     relative_l2_smoothing=args.relative_l2_smoothing)
             metrics = evaluate(model, test, args.batch_size)
             metrics.update(training_phase=phase, refinement_closure_evals=closure_evals,
                            elapsed_seconds=time.perf_counter() - start)
             if device.type == "cuda":
                 metrics["cuda_peak_allocated_bytes"] = torch.cuda.max_memory_allocated(device)
+            log.log_train(step, training_phase=phase, **train_metrics)
             log.log_val(step, **metrics)
-            print(f"step {step:6d} [{phase}] | rel_l2={metrics['rel_l2']:.6g} "
+            print(f"step {step:6d} [{phase}] | train_loss={train_metrics['loss']:.6g} "
+                  f"| train_rel_l2={train_metrics['rel_l2']:.6g} | train_mse={train_metrics['mse']:.6g} "
+                  f"| rel_l2={metrics['rel_l2']:.6g} "
                   f"| mse={metrics['mse']:.6g} | {metrics['elapsed_seconds']:.2f}s", flush=True)
 
         report(0)

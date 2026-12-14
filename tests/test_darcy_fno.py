@@ -9,6 +9,62 @@ from experiments.operators import darcy_fno
 from experiments.operators.darcy_fno import DarcyFNO, parse_args, refinement_step, run
 
 
+def test_darcy_architecture_defaults():
+    args = parse_args({})
+    assert args.arch == "fno" and not args.normalize
+    assert isinstance(darcy_fno.build_model(args), DarcyFNO)
+    args = parse_args({"arch": "dseno"})
+    assert args.normalize
+    model = darcy_fno.build_model(args)
+    assert sum(p.numel() for p in model.parameters()) == 505_121
+    assert [block.spatial[0].dilation[0] for block in model.blocks] == [1, 3, 5, 9, 13, 19]
+    assert model(torch.zeros(1, 85, 85)).shape == (1, 85, 85)
+    assert not parse_args({"arch": "dseno", "normalize": False}).normalize
+    assert parse_args({"arch": "fno", "normalize": True}).normalize
+
+
+@pytest.mark.parametrize("overrides", [
+    {"arch": "unknown"}, {"arch": "dseno", "dseno_width": 0},
+    {"arch": "dseno", "dseno_dilations": []}, {"arch": "dseno", "dseno_dilations": [1, 0]},
+    {"arch": "dseno", "n_train": 1, "optimizer": "adamw", "batch_size": 1},
+])
+def test_invalid_architecture_settings(overrides):
+    with pytest.raises(SystemExit):
+        parse_args(overrides)
+
+
+def test_normalization_uses_train_statistics_and_decodes_before_loss():
+    x = torch.tensor([[[1., 3.]], [[1., 5.]], [[1., 7.]]], dtype=torch.float64)
+    y = torch.tensor([[[0., 2.]], [[0., 8.]], [[0., 5.]]], dtype=torch.float64)
+    model = darcy_fno.NormalizedDarcy(torch.nn.Identity(), (x, y))
+    held_out = torch.tensor([[[1., 9.]]], dtype=x.dtype, requires_grad=True)
+    prediction = model(held_out)
+    expected_scale = (3 + 1e-5) / (2 + 1e-5)
+    torch.testing.assert_close(prediction, x.new_tensor([[[0., 5 + 4 * expected_scale]]]))
+    prediction.sum().backward()
+    torch.testing.assert_close(held_out.grad, x.new_tensor([[[1., expected_scale]]]))
+
+
+@pytest.mark.parametrize("cuda,mps,dtype,expected", [
+    (True, True, torch.float32, "cuda"),
+    (True, True, torch.float64, "cuda"),
+    (False, True, torch.float32, "mps"),
+    (False, True, torch.float64, "cpu"),
+    (False, False, torch.float32, "cpu"),
+])
+def test_auto_device(monkeypatch, cuda, mps, dtype, expected):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: mps)
+    assert darcy_fno.resolve_device("auto", dtype).type == expected
+
+
+def test_explicit_mps_float64_falls_back(capsys):
+    assert darcy_fno.resolve_device("mps", torch.float64).type == "cpu"
+    assert "does not support float64" in capsys.readouterr().out
+    assert darcy_fno.resolve_device("mps", torch.float32).type == "mps"
+    assert parse_args({"device": "mps"}).device == "mps"
+
+
 @pytest.mark.parametrize("loss", ["mse", "relative_l2"])
 @pytest.mark.parametrize("batch_size", [1, 2, 3])
 def test_refinement_microbatches_match_full_objective(loss, batch_size):
@@ -36,9 +92,10 @@ def test_refinement_microbatches_match_full_objective(loss, batch_size):
         torch.testing.assert_close(parameter.grad, grad)
 
 
+@pytest.mark.parametrize("arch", ["fno", "dseno"])
 @pytest.mark.parametrize("loss", ["mse", "relative_l2"])
 @pytest.mark.parametrize("optimizer", ["gnome", "soap", "adamw", "soap+ssbroyden"])
-def test_darcy_smoke(tmp_path, monkeypatch, optimizer, loss):
+def test_darcy_smoke(tmp_path, monkeypatch, capsys, arch, optimizer, loss):
     scipy = pytest.importorskip("scipy.io")
     if optimizer == "soap+ssbroyden":
         pytest.importorskip("scimba_torch.optimizers.ssbroyden")
@@ -49,8 +106,11 @@ def test_darcy_smoke(tmp_path, monkeypatch, optimizer, loss):
     config = load_config_dict(default_config_path(darcy_fno.__file__))
     config.update(train_mat=tmp_path / "train.mat", test_mat=tmp_path / "test.mat",
                   runs_dir=str(tmp_path / "runs"), optimizer=optimizer, device="cpu",
-                  width=2, modes=2, layers=1, stride=2, steps=2, batch_size=2,
-                  n_train=4, n_test=3, loss=loss, relative_l2_smoothing=0.025)
+                  arch=arch, width=2, layers=1, stride=2, steps=2, batch_size=2,
+                  dseno_width=2, dseno_dilations=[1, 3],
+                  n_train=4, n_test=3, log_every=1, loss=loss, relative_l2_smoothing=0.025)
+    if arch == "fno":
+        config["modes"] = 2
     config["optimizers"]["gnome"]["aux_size"] = 1
     config["optimizers"]["soap+ssbroyden"]["soap_steps"] = 1
     config["optimizers"][optimizer]["lr"] = 0.002
@@ -63,14 +123,16 @@ def test_darcy_smoke(tmp_path, monkeypatch, optimizer, loss):
     original_loss = darcy_fno.training_loss
 
     def record_loss(pred, target, loss="mse", relative_l2_smoothing=1e-4):
-        selected_losses.append((loss, relative_l2_smoothing))
+        if torch.is_grad_enabled():
+            selected_losses.append((loss, relative_l2_smoothing))
         return original_loss(pred, target, loss, relative_l2_smoothing)
 
     monkeypatch.setattr(darcy_fno, "training_loss", record_loss)
     gnome_settings = []
     closure_calls = []
     original_gnome = darcy_fno.Gnome
-    original_forward = DarcyFNO.forward
+    model_type = darcy_fno.NormalizedDarcy if args.normalize else DarcyFNO
+    original_forward = model_type.forward
     last_prediction = []
 
     def record_forward(model, coeff):
@@ -102,13 +164,25 @@ def test_darcy_smoke(tmp_path, monkeypatch, optimizer, loss):
         return opt
 
     if optimizer == "gnome":
-        monkeypatch.setattr(DarcyFNO, "forward", record_forward)
+        monkeypatch.setattr(model_type, "forward", record_forward)
         monkeypatch.setattr(darcy_fno, "Gnome", record_gnome)
     with open(run(args)) as stream:
         records = [json.loads(line) for line in stream]
     assert records[0]["hyperparameters"]["grid"] == [5, 5]
+    assert records[0]["hyperparameters"]["arch"] == arch
+    assert records[0]["hyperparameters"]["normalize"] == (arch == "dseno")
     assert records[0]["hyperparameters"]["loss"] == loss
     assert records[0]["hyperparameters"]["relative_l2_smoothing"] == 0.025
+    train_events = [r for r in records if r["type"] == "train"]
+    assert [r["step"] for r in train_events] == [0, 1, 2]
+    assert capsys.readouterr().out.count("train_loss=") == 3
+    for event in train_events:
+        metrics = event["metrics"]
+        assert all(torch.isfinite(torch.tensor(metrics[key])) for key in ("loss", "rel_l2", "mse"))
+        if loss == "mse":
+            assert metrics["loss"] == pytest.approx(metrics["mse"])
+        else:
+            assert metrics["loss"] < metrics["rel_l2"]
     if optimizer == "gnome":
         assert len(gnome_settings) == 1
         assert gnome_settings[0]["loss"] == loss
@@ -123,13 +197,27 @@ def test_darcy_smoke(tmp_path, monkeypatch, optimizer, loss):
     assert torch.isfinite(torch.tensor(final["metrics"]["rel_l2"]))
     if optimizer == "soap+ssbroyden":
         assert final["metrics"]["refinement_closure_evals"] >= 1
+        assert train_events[-1]["metrics"]["training_phase"] == "ssbroyden"
+
+
+@pytest.mark.parametrize("loss", ["mse", "relative_l2"])
+def test_train_metrics_weight_uneven_batches(loss):
+    pred = torch.tensor([[[1.0]], [[3.0]], [[9.0]]], dtype=torch.float64)
+    target = torch.ones_like(pred)
+    metrics = darcy_fno.evaluate(torch.nn.Identity(), (pred, target), 2,
+                                 loss=loss, relative_l2_smoothing=0.5)
+    expected = darcy_fno.training_loss(pred, target, loss, relative_l2_smoothing=0.5)
+    assert metrics["loss"] == pytest.approx(expected.item())
+    assert metrics["rel_l2"] == pytest.approx(10 / 3)
+    assert metrics["mse"] == pytest.approx(68 / 3)
 
 
 @pytest.mark.parametrize("optimizer", ["gnome", "soap", "adamw", "soap+ssbroyden"])
 def test_loss_defaults_shared_across_optimizers(optimizer):
+    config = load_config_dict(default_config_path(darcy_fno.__file__))
     args = parse_args({"optimizer": optimizer})
-    assert args.loss == "mse"
-    assert args.relative_l2_smoothing == 1e-4
+    assert args.loss == config["loss"]
+    assert args.relative_l2_smoothing == config["relative_l2_smoothing"]
 
 
 @pytest.mark.parametrize("loss", ["rel_l2", "mae", "MSE", "", None])
