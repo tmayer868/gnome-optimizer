@@ -449,19 +449,11 @@ def train(args: argparse.Namespace) -> str:
         if args.diagnostics_every > 0:
             raise SystemExit("--diagnostics-every is Gnome-only")
 
-    # float64 must come before any tensor/model construction so params,
-    # samples and the reference grid are all double. Explicit --float64
-    # retains the CPU behavior; ENGD-W also allows CUDA, falling back from MPS.
-    if args.float64 and not hybrid:
+    if args.float64 or hybrid or args.optimizer == "engdw":
         torch.set_default_dtype(torch.float64)
+    device = pick_device()
+    if device.type == "mps" and torch.get_default_dtype() == torch.float64:
         device = torch.device("cpu")
-    elif args.optimizer == "engdw" or hybrid:
-        torch.set_default_dtype(torch.float64)
-        device = pick_device()
-        if device.type == "mps":
-            device = torch.device("cpu")
-    else:
-        device = pick_device()
     torch.manual_seed(args.seed)
 
     use_bc = args.embedding not in ("periodic", "fourier")

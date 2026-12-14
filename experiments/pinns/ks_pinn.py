@@ -729,7 +729,9 @@ def train(args: argparse.Namespace) -> str:
 
 def _train(args: argparse.Namespace) -> str:
     problem = problem_from_args(args)
-    device = torch.device("cpu") if torch.get_default_dtype() == torch.float64 else pick_device()
+    device = pick_device()
+    if device.type == "mps" and torch.get_default_dtype() == torch.float64:
+        device = torch.device("cpu")
     torch.manual_seed(args.seed)
     model = build_model(
         problem, args.arch, args.hidden, args.depth, args.embedding,

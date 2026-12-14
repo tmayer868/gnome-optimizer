@@ -387,19 +387,11 @@ def parse_args(argv=None) -> argparse.Namespace:
 def train(args: argparse.Namespace) -> str:
     hybrid = args.optimizer == "soap+ssbroyden"
     fixed_dataset = args.fixed_dataset or args.engdw_fixed
-    # float64 must come before any tensor/model construction so params,
-    # samples and the reference grid are all double. MPS has no float64
-    # support, so double precision forces CPU.
-    if args.float64 or hybrid:
+    if args.float64 or hybrid or args.optimizer == "engdw":
         torch.set_default_dtype(torch.float64)
+    device = pick_device()
+    if device.type == "mps" and torch.get_default_dtype() == torch.float64:
         device = torch.device("cpu")
-    elif args.optimizer == "engdw":
-        torch.set_default_dtype(torch.float64)
-        device = pick_device()
-        if device.type == "mps":
-            device = torch.device("cpu")
-    else:
-        device = pick_device()
     torch.manual_seed(args.seed)
     model = build_model(
         args.arch, args.hidden, args.depth, args.fuse_every,

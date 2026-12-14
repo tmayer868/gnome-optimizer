@@ -617,10 +617,9 @@ def _train(args: argparse.Namespace) -> str:
         )
 
     # Choose the device after resolving precision; MPS has no float64 support.
-    if torch.get_default_dtype() == torch.float64:
+    device = pick_device()
+    if device.type == "mps" and torch.get_default_dtype() == torch.float64:
         device = torch.device("cpu")
-    else:
-        device = pick_device()
     torch.manual_seed(args.seed)
     model = build_model(args.arch, args.hidden, args.depth, args.embedding, args.embed_dim, args.embed_scale).to(device)
     residual_fn = lambda model, batch: stacked_residuals(model, batch, args.mu_sq, args.weights)
