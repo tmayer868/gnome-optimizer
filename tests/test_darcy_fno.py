@@ -5,15 +5,15 @@ import pytest
 import torch
 
 from experiments.common.config import default_config_path, load_config_dict, write_config
-from experiments.operators import darcy_fno
+from experiments.operators import darcy_fno, supervised
 from experiments.operators.darcy_fno import DarcyFNO, parse_args, refinement_step, run
 
 
 def test_darcy_architecture_defaults():
-    args = parse_args({})
+    args = parse_args({"arch": "fno", "normalize": None})
     assert args.arch == "fno" and not args.normalize
     assert isinstance(darcy_fno.build_model(args), DarcyFNO)
-    args = parse_args({"arch": "dseno"})
+    args = parse_args({"arch": "dseno", "normalize": None})
     assert args.normalize
     model = darcy_fno.build_model(args)
     assert sum(p.numel() for p in model.parameters()) == 505_121
@@ -26,7 +26,7 @@ def test_darcy_architecture_defaults():
 @pytest.mark.parametrize("overrides", [
     {"arch": "unknown"}, {"arch": "dseno", "dseno_width": 0},
     {"arch": "dseno", "dseno_dilations": []}, {"arch": "dseno", "dseno_dilations": [1, 0]},
-    {"arch": "dseno", "n_train": 1, "optimizer": "adamw", "batch_size": 1},
+    {"arch": "dseno", "normalize": True, "n_train": 1, "optimizer": "adamw", "batch_size": 1},
 ])
 def test_invalid_architecture_settings(overrides):
     with pytest.raises(SystemExit):
@@ -106,7 +106,7 @@ def test_darcy_smoke(tmp_path, monkeypatch, capsys, arch, optimizer, loss):
     config = load_config_dict(default_config_path(darcy_fno.__file__))
     config.update(train_mat=tmp_path / "train.mat", test_mat=tmp_path / "test.mat",
                   runs_dir=str(tmp_path / "runs"), optimizer=optimizer, device="cpu",
-                  arch=arch, width=2, layers=1, stride=2, steps=2, batch_size=2,
+                  arch=arch, normalize=None, width=2, layers=1, stride=2, steps=2, batch_size=2,
                   dseno_width=2, dseno_dilations=[1, 3],
                   n_train=4, n_test=3, log_every=1, loss=loss, relative_l2_smoothing=0.025)
     if arch == "fno":
@@ -127,10 +127,10 @@ def test_darcy_smoke(tmp_path, monkeypatch, capsys, arch, optimizer, loss):
             selected_losses.append((loss, relative_l2_smoothing))
         return original_loss(pred, target, loss, relative_l2_smoothing)
 
-    monkeypatch.setattr(darcy_fno, "training_loss", record_loss)
+    monkeypatch.setattr(supervised, "training_loss", record_loss)
     gnome_settings = []
     closure_calls = []
-    original_gnome = darcy_fno.Gnome
+    original_gnome = supervised.Gnome
     model_type = darcy_fno.NormalizedDarcy if args.normalize else DarcyFNO
     original_forward = model_type.forward
     last_prediction = []
@@ -165,7 +165,7 @@ def test_darcy_smoke(tmp_path, monkeypatch, capsys, arch, optimizer, loss):
 
     if optimizer == "gnome":
         monkeypatch.setattr(model_type, "forward", record_forward)
-        monkeypatch.setattr(darcy_fno, "Gnome", record_gnome)
+        monkeypatch.setattr(supervised, "Gnome", record_gnome)
     with open(run(args)) as stream:
         records = [json.loads(line) for line in stream]
     assert records[0]["hyperparameters"]["grid"] == [5, 5]

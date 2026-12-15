@@ -135,6 +135,7 @@ if REPO not in sys.path:
 DIVERGED_EXIT = 3
 
 EXPERIMENT_PACKAGES = {
+    "operators": {"airfoil_dseno", "pipe_dseno", "darcy_fno"},
     "pinns": {
         "allen_cahn_pinn",
         "burgers2d_pinn",
@@ -185,7 +186,7 @@ def run_config(run: dict) -> dict:
 
     return merge_config_overrides(
         config, {key: value for key, value in run.items() if key not in ("experiment", "config")},
-        flat_optimizer_overrides=module.startswith("experiments.pinns."),
+        flat_optimizer_overrides=module.startswith(("experiments.pinns.", "experiments.operators.")),
     )
 
 def main() -> None:

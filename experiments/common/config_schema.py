@@ -29,34 +29,55 @@ def pinn_optimizer_fields(key):
             for name in fields["optimizer"][2]}
 
 
-SCHEMAS = {'operators/darcy_fno': {'optimizer_fields': {
-               'gnome': _SCHEDULE | _MOMENTS | {'weight_decay', 'aux_size', 'trust_region', 'eps', 'basis_transport'},
-               'soap': _SCHEDULE | _MOMENTS | {'weight_decay'},
-               'adamw': _SCHEDULE | {'weight_decay'},
+_OPERATOR_OPTIMIZERS = {
+    "gnome": _SCHEDULE | _MOMENTS | {"weight_decay", "aux_size", "trust_region", "eps", "basis_transport"},
+    "soap": _SCHEDULE | _MOMENTS | {"weight_decay"},
+    "adamw": _SCHEDULE | {"weight_decay"},
+}
+_OPERATOR_FIELDS = {
+    **dict.fromkeys(("n_train", "n_test", "dseno_width", "steps", "batch_size", "aux_size",
+                     "log_every", "seed", "warmup_steps"), ("int", False, None, None)),
+    **dict.fromkeys(("lr", "weight_decay", "beta1", "beta2", "trust_region", "eps", "cosine_decay",
+                     "relative_l2_smoothing"), ("float", False, None, None)),
+    "loss": ("str", False, ["mse", "relative_l2"], None),
+    "device": ("str", False, ["auto", "cpu", "cuda", "mps"], None),
+    "dtype": ("str", False, ["float32", "float64"], None),
+    "runs_dir": ("str", False, None, None),
+    "basis_transport": ("str", False, ["overlap", "soap"], None),
+    "dseno_dilations": ("int", False, None, "+"),
+}
+
+
+def _geometry_schema(*, anisotropic=False):
+    optimizers = {**_OPERATOR_OPTIMIZERS, "adam": {"lr", "weight_decay", "decay_epochs", "decay_factor"}}
+    fields = {
+        **_OPERATOR_FIELDS,
+        "optimizer": ("str", False, list(optimizers), None),
+        "data_dir": ("Path", False, None, None),
+        "normalize": ("bool", False, None, None),
+        "decay_epochs": ("int", False, None, None),
+        "decay_factor": ("float", False, None, None),
+    }
+    if anisotropic:
+        fields["dseno_dilations_y"] = ("int", False, None, "+")
+    return {"optimizer_fields": optimizers, "fields": fields}
+
+
+SCHEMAS = {'operators/airfoil_dseno': _geometry_schema(anisotropic=True),
+           'operators/pipe_dseno': _geometry_schema(),
+           'operators/darcy_fno': {'optimizer_fields': {
+               **_OPERATOR_OPTIMIZERS,
                'soap+ssbroyden': _SCHEDULE | _MOMENTS | {'weight_decay', 'soap_steps', 'ssbroyden_lr',
                                   'ssbroyden_tolerance_grad', 'ssbroyden_max_params'},
            }, 'fields': {
+               **_OPERATOR_FIELDS,
                **dict.fromkeys(('train_mat', 'test_mat'), ('Path', False, None, None)),
                'arch': ('str', False, ['fno', 'dseno'], None),
                'normalize': ('bool', True, None, None),
-               'dseno_width': ('int', False, None, None),
-               'dseno_dilations': ('int', False, None, '+'),
-               **dict.fromkeys(('n_train', 'n_test', 'stride', 'width', 'modes', 'layers', 'steps',
-                                'batch_size', 'aux_size', 'log_every', 'ssbroyden_max_params', 'seed'),
+               **dict.fromkeys(('stride', 'width', 'modes', 'layers', 'soap_steps', 'ssbroyden_max_params'),
                                ('int', False, None, None)),
                'optimizer': ('str', False, ['gnome', 'soap', 'adamw', 'soap+ssbroyden'], None),
-               'loss': ('str', False, ['mse', 'relative_l2'], None),
-               'relative_l2_smoothing': ('float', False, None, None),
-               'device': ('str', False, ['auto', 'cpu', 'cuda', 'mps'], None),
-               'dtype': ('str', False, ['float32', 'float64'], None),
-               'runs_dir': ('str', False, None, None),
-               'warmup_steps': ('int', False, None, None),
-               **dict.fromkeys(('beta1', 'beta2', 'trust_region', 'eps', 'cosine_decay'),
-                               ('float', False, None, None)),
-               'basis_transport': ('str', False, ['overlap', 'soap'], None),
-               'soap_steps': ('int', False, None, None),
-               **dict.fromkeys(('lr', 'weight_decay', 'ssbroyden_lr', 'ssbroyden_tolerance_grad'),
-                               ('float', False, None, None)),
+               **dict.fromkeys(('ssbroyden_lr', 'ssbroyden_tolerance_grad'), ('float', False, None, None)),
            }},
            'pinns/allen_cahn_pinn': {'fields': {'optimizer': ('str', False, ['adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'], None),
                                                 'arch': ('str', False, ['mlp', 'modified', 'fused', 'fused-modified'], None),
