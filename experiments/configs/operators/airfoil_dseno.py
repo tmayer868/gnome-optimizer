@@ -3,7 +3,7 @@ CONFIG = {
     'data_dir': 'experiments/data/airfoil',
     'n_train': 1000,
     'n_test': 200,
-    'normalize': False,  # Train-only input and output statistics
+    'normalize': True,  # Train-only input and output statistics
     'dseno_width': 64,
     'dseno_dilations': [16, 56, 42, 36, 32, 24, 1],  # First spatial axis
     'dseno_dilations_y': [1, 2, 8, 12, 6, 2, 1],

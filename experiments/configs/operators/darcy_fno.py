@@ -15,7 +15,7 @@ CONFIG = {
     'dseno_width': 48,
     'dseno_dilations': [1, 3, 5, 9, 13, 19],
     'optimizer': 'gnome',  # 'gnome', 'soap', 'adamw', or 'soap+ssbroyden'
-    'loss': 'relative_l2',  # 'mse' or 'relative_l2'; shared by all optimizers and phases.
+    'loss': 'mse',  # 'mse' or 'relative_l2'; shared by all optimizers and phases.
     'relative_l2_smoothing': 1e-4,  # Positive tau; separate from Gnome's eps.
     'steps': 25000,
     'batch_size': 16,
