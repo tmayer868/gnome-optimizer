@@ -4,18 +4,14 @@ import math
 from functools import wraps
 
 import torch
-from torch.func import functional_call
 
-from experiments.baselines import ENGDW
+from experiments.common.config_schema import PINN_OPTIMIZERS as OPTIMIZERS
 from experiments.common.embedding_layers import (
     ConcatEmbedding, PeriodicEmbedding, TrainableFourierEmbedding,
 )
 from experiments.baselines.ssbroyden import (
     build_soap_phase, build_ssbroyden_phase, validate_ssbroyden,
 )
-
-
-OPTIMIZERS = ("adamw", "soap", "gnome", "soap+ssbroyden", "engdw")
 
 
 def preserve_default_dtype(train):
@@ -25,8 +21,7 @@ def preserve_default_dtype(train):
         previous = torch.get_default_dtype()
         requested = (getattr(args, "float64", False)
                      or getattr(args, "dtype", "float32") == "float64"
-                     or getattr(args, "float64_after", None) == 0
-                     or args.optimizer == "engdw")
+                     or getattr(args, "float64_after", None) == 0)
         torch.set_default_dtype(torch.float64 if requested else torch.float32)
         try:
             return train(args)
@@ -75,19 +70,10 @@ def validate_options(args):
             raise ValueError("fixed_dataset or fix_after requires aux_frac in (0, 1]")
     if args.optimizer == "soap+ssbroyden":
         validate_ssbroyden(args)
-    if args.optimizer == "engdw":
-        if args.engdw_damping <= 0:
-            raise ValueError("engdw_damping must be positive")
-        if not 0 <= args.engdw_momentum < 1:
-            raise ValueError("engdw_momentum must be in [0, 1)")
-        if args.engdw_chunk < 1:
-            raise ValueError("engdw_chunk must be positive")
-        if args.lr < 0:
-            raise ValueError("lr must be nonnegative")
 
 
 def sampling_settings(args):
-    fixed = args.fixed_dataset or getattr(args, "engdw_fixed", False)
+    fixed = args.fixed_dataset
     after = 0 if fixed else args.fix_after
     if args.optimizer == "soap+ssbroyden":
         after = args.soap_steps if after is None else min(after, args.soap_steps)
@@ -146,7 +132,7 @@ def metadata(args):
     after, sampling = sampling_settings(args)
     return dict(embedding=args.embedding, embed_dim=args.embed_dim,
                 embed_scale=args.embed_scale, fix_after=args.fix_after,
-                fixed_dataset=args.fixed_dataset or getattr(args, "engdw_fixed", False),
+                fixed_dataset=args.fixed_dataset,
                 fixed_from_step=after, sampling=sampling)
 
 
@@ -163,66 +149,3 @@ def refinement_step(opt, model, batch, residual_fn):
         loss.backward()
         return loss
     return opt.step(closure)
-
-
-class _FunctionalModel:
-    """Evaluate a runner's autograd residual with explicit network parameters."""
-
-    def __init__(self, model, params):
-        self.model, self.params = model, params
-
-    def __call__(self, *coords):
-        return functional_call(self.model, self.params, coords)
-
-    def __getattr__(self, name):
-        if name in self.params:
-            return self.params[name]
-        return getattr(self.model, name)
-
-
-def make_autograd_engdw_functions(model, residual_fn, chunk_size=32):
-    """Differentiate the exact training objective, including higher PDE derivatives.
-
-    Batched reverse-mode chunks avoid materializing an N-by-N identity. This
-    fallback supports residuals written with torch.autograd; runners with
-    specialized per-point torch.func Jacobians can continue using those.
-    """
-    def residual(params, batch):
-        r = residual_fn(_FunctionalModel(model, params), batch).reshape(-1, 1)
-        return r / math.sqrt(r.numel())
-
-    def jacobian(params, batch):
-        active = {k: p.detach().requires_grad_(True) for k, p in params.items()}
-        r = residual(active, batch).flatten()
-        blocks = {k: [] for k in active}
-        values = tuple(active.values())
-        for start in range(0, r.numel(), chunk_size):
-            count = min(chunk_size, r.numel() - start)
-            seeds = r.new_zeros(count, r.numel())
-            seeds[torch.arange(count, device=r.device), start + torch.arange(count, device=r.device)] = 1
-            grads = torch.autograd.grad(
-                r, values, grad_outputs=seeds, is_grads_batched=True,
-                retain_graph=start + count < r.numel(), allow_unused=True,
-            )
-            for (key, parameter), grad in zip(active.items(), grads):
-                blocks[key].append(grad if grad is not None else parameter.new_zeros(count, *parameter.shape))
-        return {k: torch.cat(chunks) for k, chunks in blocks.items()}
-
-    return residual, jacobian
-
-
-def build_extra_optimizer(model, args, residual_fn, *, precondition_frequency=10):
-    """Build a SOAP warm start or the common ENGD-W autograd path."""
-    if args.optimizer == "soap+ssbroyden":
-        return build_soap_phase(model, args, precondition_frequency=precondition_frequency)
-    residual, jacobian = make_autograd_engdw_functions(model, residual_fn, args.engdw_chunk)
-    opt = ENGDW(model, residual, jacobian_fn=jacobian, lr=args.lr,
-                damping=args.engdw_damping, momentum=args.engdw_momentum,
-                line_search=args.engdw_line_search, chunk_size=args.engdw_chunk)
-    cfg = dict(lr=args.lr, damping=args.engdw_damping, momentum=args.engdw_momentum,
-               line_search=args.engdw_line_search,
-               ls_grid=opt.ls_grid if args.engdw_line_search else None,
-               chunk_size=args.engdw_chunk, schedule="none", weight_decay=0.0,
-               energy="0.5 * sum(block MSEs)", residual_scaling="1/sqrt(N_block)",
-               jacobian="chunked batched autograd")
-    return opt, cfg, None

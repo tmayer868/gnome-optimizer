@@ -4,7 +4,7 @@ None keeps an existing automatic/default-dependent setting where supported.
 """
 
 CONFIG = {
-    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
+    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
     'optimizer': 'soap+ssbroyden',
     # Convection speed. THE knob for this benchmark: the PDE is trivial at every value, but
     # first-order optimizers start failing around 20 and are comprehensively broken by 30-40. The
@@ -32,7 +32,7 @@ CONFIG = {
     # Validation still samples fresh points.
     'fixed_dataset': False,
     # Resample N steps, then freeze PDE/IC/BC points. None disables delayed freezing.
-    # fixed_dataset / engdw_fixed freeze from step 0; SS-Broyden freezes by its handoff.
+    # fixed_dataset freezes from step 0; SS-Broyden freezes by its handoff.
     'fix_after': None,
     # Network width. Default 50 follows Krishnapriyan.
     'hidden': 55,
@@ -83,14 +83,6 @@ CONFIG = {
             'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.009,
-            'engdw_damping': 1e-06,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_fixed': False,
-            'engdw_chunk': 32,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

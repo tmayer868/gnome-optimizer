@@ -65,18 +65,12 @@ float64 and approximately `3.8e-6` in float32. The search is capped at 40 Newton
 bisection iterations per attempt. Tight floors can amplify float32 error in
 the Woodbury subtraction; `gram_float64` also promotes that reconstruction.
 
-## Poisson
+## Historical Poisson setup
 
-A small initial run with fixed main points and fresh auxiliary subsets:
+The Poisson runner no longer exposes WoodburyGGN. The following settings
+describe earlier experiments. For current usage, see the [Python API](#python-api).
 
-```bash
-# Edit experiments/configs/pinns/poisson_pinn.py: optimizer='woodbury', fixed_dataset=True, hidden=8, depth=3, n_pde=32, n_bc_per_edge=4, steps=300, float64=True, diagnostics_every=50, log_every=50
-# In CONFIG["optimizers"]['woodbury']: aux_frac=0.5, lr=0.001, woodbury_damping=0.1, beta2=0.9, warmup_steps=0, cosine_decay=1.0
-uv run -m experiments.pinns.poisson_pinn
-```
-
-This is a stability check, not a converged Poisson benchmark or a recommended
-performance configuration. The first 100 steps collect curvature with fixed
+The 300-step stability check used fixed main points and fresh auxiliary subsets. The first 100 steps collect curvature with fixed
 parameters; the remaining 200 steps update them. The smaller `beta2=0.9`
 keeps this smoke test inexpensive; the optimizer default remains `0.99`.
 
@@ -206,7 +200,7 @@ the hypothetical preconditioned direction even when its applied LR is zero.
 Run the mathematical checks and existing Poisson regressions with:
 
 ```bash
-uv run --extra dev python -m pytest -q tests/test_woodbury.py tests/test_poisson_engdw.py
+uv run --extra dev python -m pytest -q tests/test_woodbury.py tests/test_poisson_training.py
 ```
 
 The tests cover explicit dense inverse equivalence, matrix/flattened

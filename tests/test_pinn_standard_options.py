@@ -35,8 +35,6 @@ def small_problem(name, monkeypatch, tmp_path, **changes):
                     n_eval=5, n_eval_t=3, n_eval_x=5, no_jaxpi_ref=True,
                     float64=True, dtype="float64", arch="mlp", aux_n_int=2, aux_n_bc=2,
                     warmup_steps=0, cosine_decay=1.0, soap_steps=1,
-                    engdw_chunk=2, engdw_damping=1e-3, engdw_line_search=False,
-                    engdw_fixed=False,
                     n_data=4)
     settings = {k: v for k, v in settings.items() if k in fields}
     settings.update(changes)
@@ -89,7 +87,7 @@ def test_config_contract(name):
     module = importlib.import_module("experiments.pinns." + name)
     config = load_config_dict(default_config_path(module.__file__))
     parser = ConfigParser(module.__file__)
-    assert list(config["optimizers"]) == list(OPTIMIZERS)
+    assert set(config["optimizers"]) == set(OPTIMIZERS) == {"gnome", "soap", "soap+ssbroyden", "adamw"}
     assert set(parser.schema["fields"]["embedding"][2]) == {"none", "periodic", "fourier"}
     assert {"fix_after", "fixed_dataset", "embed_dim", "embed_scale"} <= config.keys()
     assert "float64" in config or "dtype" in config

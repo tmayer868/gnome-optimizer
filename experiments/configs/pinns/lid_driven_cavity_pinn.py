@@ -8,7 +8,7 @@ weights are [continuity, x-momentum, y-momentum, bc_u, bc_v, pressure gauge].
 """
 
 CONFIG = {
-    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
+    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
     'optimizer': 'soap+ssbroyden',
     'seed': 0,
     'steps': 200000,
@@ -27,7 +27,7 @@ CONFIG = {
     'depth': 6,
     # Reference nodes per side. The first run solves and caches this grid.
     'reference_n': 129,
-    # ENGD-W forces float64. MPS moves float64 training to CPU.
+    # MPS moves float64 training to CPU.
     'float64': False,
     'diagnostics_every': 0,
     'diagnostics_params': None,
@@ -71,14 +71,6 @@ CONFIG = {
             'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.05,
-            'engdw_damping': 1e-06,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_chunk': 32,
-            'engdw_fixed': False,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

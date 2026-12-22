@@ -1,4 +1,4 @@
-"""5-D Poisson PINN: AdamW vs SOAP vs Gnome.
+"""5-D Poisson PINN: AdamW, SOAP, Gnome, and SOAP + SS-Broyden.
 
 Apples-to-apples with the 5-D benchmark of "Improving Energy Natural Gradient
 Descent through Woodbury, Momentum, and Randomization" (arXiv:2505.12149,
@@ -49,13 +49,6 @@ Precision defaults to the device's native float32; ``--dtype float64`` pushes
 below the ~1e-5 second-order-autodiff floor (MPS has no float64, so it falls
 back to CPU — use CUDA for real float64 runs).
 
-``--optimizer engdw`` adds the paper's exact Energy Natural Gradient with the
-Woodbury identity as a reference method (the ~1e-6 natural-gradient line). It
-uses the paper's ``1/√Nⱼ`` residual scaling so their tuned damping transfers,
-and is forced to float64 on CUDA/CPU. Note it is a **GPU/reference-only path**:
-the exact Jacobian is built with a naive ``jacrev`` (~O(N²) time, O(N·D)
-memory), so at the paper's N=3500 it is a Thunder/CUDA job, not a laptop one.
-
 Usage::
 
     # Edit experiments/configs/pinns/poisson5d_pinn.py: optimizer='gnome', seed=0
@@ -67,10 +60,6 @@ Usage::
     # Edit experiments/configs/pinns/poisson5d_pinn.py: optimizer='soap', seed=0
     uv run -m experiments.pinns.poisson5d_pinn
     # Edit experiments/configs/pinns/poisson5d_pinn.py: optimizer='adamw', seed=0
-    uv run -m experiments.pinns.poisson5d_pinn
-    # reference natural-gradient line (GPU/float64):
-    # Edit experiments/configs/pinns/poisson5d_pinn.py: optimizer='engdw'
-    # In CONFIG["optimizers"]['engdw']: lr=0.052289
     uv run -m experiments.pinns.poisson5d_pinn
 """
 
@@ -84,12 +73,11 @@ import time
 import torch
 import torch.autograd as autograd
 import torch.nn as nn
-from torch.func import functional_call, jacfwd, jacrev, vmap
 
 from gnome import Gnome, JsonlDiagnostics, stack_residuals
 from experiments.common import FusedLinear
 from experiments.common import MLP as _SharedMLP, ConcatEmbedding, FusedMLP
-from experiments.baselines import ENGDW, SOAP
+from experiments.baselines import SOAP
 from experiments.common import (
     DIVERGED_EXIT,
     diverged,
@@ -268,45 +256,6 @@ def eval_rel_l2(
     return float(rel)
 
 
-# ========================= ENGD-W (Energy Natural Gradient, Woodbury) =========
-
-def make_functional_residual(model: nn.Module, d: int, bc_volume_weight: bool):
-    """Build a *pure-functional* stacked residual ``r(params, x_int, x_bc)``.
-
-    ENGD-W needs the Jacobian ``∂r/∂θ`` via ``torch.func.jacrev``, which requires
-    the residual to be a pure function of a parameter *dict* (``functional_call``),
-    with the Laplacian itself expressed through ``torch.func`` (``jacfwd∘jacrev``)
-    — you cannot nest ``torch.autograd.grad`` inside a ``torch.func`` transform,
-    so this path does *not* reuse ``laplacian_exact`` / ``stacked_residuals``.
-
-    Scaling follows the paper's **Methods** residual: block ``j`` is divided by
-    ``√Nⱼ`` so ``‖r‖² = MSE_int + MSE_bc`` (and ``0.5‖r‖²`` is the ENGD energy).
-    This is *not* ``stack_residuals``' ``√(N/Nⱼ)`` weighting — the two differ by
-    ``√N``, which would rescale the effective damping by ``N`` and break the
-    paper's tuned ``λ``. ``--bc-volume-weight`` multiplies the BC block by
-    ``√(2d)`` (paper's Background loss).
-    """
-    def u_single(params, x):                # x: (d,) -> scalar
-        return functional_call(model, params, (x.unsqueeze(0),)).squeeze()
-
-    def lap_single(params, x):              # Σ_i ∂²u/∂x_i² at one point
-        H = jacfwd(jacrev(u_single, argnums=1), argnums=1)(params, x)   # (d, d)
-        return torch.diagonal(H).sum()
-
-    v_u = vmap(u_single, in_dims=(None, 0))
-    v_lap = vmap(lap_single, in_dims=(None, 0))
-
-    def residual(params, x_int, x_bc):
-        n_int, n_bc = x_int.shape[0], x_bc.shape[0]
-        r_int = (-v_lap(params, x_int).unsqueeze(1) - forcing(x_int)) / math.sqrt(n_int)
-        r_bc = (v_u(params, x_bc).unsqueeze(1) - u_star(x_bc)) / math.sqrt(n_bc)
-        if bc_volume_weight:
-            r_bc = r_bc * math.sqrt(2 * d)
-        return torch.cat([r_int, r_bc], dim=0)                          # (N, 1)
-
-    return residual
-
-
 # ========================= Optimizer factory =========================
 
 def build_optimizer(
@@ -371,23 +320,10 @@ def parse_args(argv=None) -> argparse.Namespace:
 def train(args: argparse.Namespace) -> str:
     hybrid = args.optimizer == "soap+ssbroyden"
     torch.manual_seed(args.seed)
-    dtype = torch.float64 if hybrid or args.optimizer == "engdw" or args.dtype == "float64" else torch.float32
+    dtype = torch.float64 if hybrid or args.dtype == "float64" else torch.float32
     device = pick_device()
     bcw = args.bc_volume_weight
-    if args.optimizer == "engdw":
-        # ENGD-W needs float64 (the Gram is ill-conditioned and the tuned
-        # damping is float64-scale) and can't use MPS (no float64; torch.func +
-        # cholesky unreliable). CUDA is its real home — the naive jacobian is
-        # ~O(N²) per step, so it's a GPU job at the paper's N=3500. Falls back
-        # to CPU (slow) when there's no GPU.
-        target = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-        if dtype is not torch.float64 or device != target:
-            if not args.quiet:
-                print(f"[{EXPERIMENT}] engdw forces float64 on {target.type} "
-                      f"(MPS unsupported); overriding --dtype/device.", flush=True)
-            dtype, device = torch.float64, target
-            args.dtype = "float64"                  # reflect in banner + hyperparams
-    elif device.type == "mps" and dtype is torch.float64:
+    if device.type == "mps" and dtype is torch.float64:
         device = torch.device("cpu")               # MPS has no float64
         if not args.quiet:
             print(f"[{EXPERIMENT}] float64 requested; MPS has no float64 "
@@ -398,16 +334,7 @@ def train(args: argparse.Namespace) -> str:
                             embed_dim=args.embed_dim, embed_scale=args.embed_scale,
                         )).to(device=device, dtype=dtype)
 
-    if args.optimizer == "engdw":
-        residual_fn = make_functional_residual(model, args.d, bcw)
-        opt = ENGDW(model, residual_fn, lr=args.lr, damping=args.engdw_damping,
-                    momentum=args.engdw_momentum,
-                    line_search=args.engdw_line_search, chunk_size=args.engdw_chunk)
-        opt_cfg = dict(lr=args.lr, damping=args.engdw_damping,
-                       line_search=args.engdw_line_search,
-                       loss="energy", residual_scaling="paper_methods")
-        scheduler = None
-    elif hybrid:
+    if hybrid:
         opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
@@ -524,8 +451,6 @@ def train(args: argparse.Namespace) -> str:
                 return r, torch.zeros_like(r)
 
             loss = opt.step(main_closure, aux_closure)
-        elif args.optimizer == "engdw":
-            loss = opt.step(*main_batch)
         elif quasi_newton:
             loss = pinn.refinement_step(opt, model, main_batch, residual_fn)
         else:

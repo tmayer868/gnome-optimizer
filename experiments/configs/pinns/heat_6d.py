@@ -8,12 +8,12 @@ Analytic solution exp(||x||²/2+t). Defaults follow the Heat 5D template.
 """
 
 CONFIG = {
-    'optimizer': 'gnome',  # 'gnome', 'soap', 'adamw', 'engdw', 'soap+ssbroyden'
+    'optimizer': 'gnome',  # 'adamw', 'soap', 'gnome', 'soap+ssbroyden'
     'seed': 0,
     'steps': 100000,
     # Freeze the main PDE/IC/BC batch after N resampled steps, for any optimizer.
     # None keeps resampling; 0 fixes it from the start. Requires 0 <= N < steps.
-    # Gnome then draws fresh auxiliary subsets; engdw_fixed=True takes precedence.
+    # Gnome then draws fresh auxiliary subsets.
     'fix_after': None,
     'n_pde': 3000,
     'n_ic': 100,
@@ -67,14 +67,6 @@ CONFIG = {
             'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.03,
-            'engdw_damping': 1e-07,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_chunk': 32,
-            'engdw_fixed': False,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

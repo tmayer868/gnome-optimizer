@@ -270,17 +270,6 @@ def parse_args(argv=None) -> argparse.Namespace:
         p.error("cosine_decay must be in [0, 1]")
     if args.diagnostics_every and args.optimizer != "gnome":
         p.error("diagnostics_every is Gnome-only")
-    if args.engdw_fixed and args.optimizer != "engdw":
-        p.error("engdw_fixed requires optimizer='engdw'")
-    if args.optimizer == "engdw":
-        if args.engdw_damping <= 0:
-            p.error("engdw_damping must be positive")
-        if not 0 <= args.engdw_momentum < 1:
-            p.error("engdw_momentum must be in [0, 1)")
-        if args.engdw_chunk < 1:
-            p.error("engdw_chunk must be positive")
-        if args.lr <= 0:
-            p.error("lr must be positive")
     return args
 
 
@@ -289,7 +278,7 @@ def train(args: argparse.Namespace) -> str:
     hybrid = args.optimizer == "soap+ssbroyden"
     torch.manual_seed(args.seed)
     device = pick_device()
-    dtype = torch.float64 if hybrid or args.optimizer == "engdw" else getattr(torch, args.dtype)
+    dtype = torch.float64 if hybrid else getattr(torch, args.dtype)
     dtype_name = str(dtype).removeprefix("torch.")
     if device.type == "mps" and dtype is torch.float64:
         device = torch.device("cpu")
@@ -303,10 +292,8 @@ def train(args: argparse.Namespace) -> str:
         embed_dim=args.embed_dim, embed_scale=args.embed_scale,
     )
     model = PINN(hidden=args.hidden, depth=args.depth, embedding=embedding).to(device=device, dtype=dtype)
-    if args.optimizer in ("soap+ssbroyden", "engdw"):
-        opt, opt_cfg, scheduler = pinn.build_extra_optimizer(
-            model, args, stacked_residuals, precondition_frequency=10,
-        )
+    if args.optimizer == "soap+ssbroyden":
+        opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args, precondition_frequency=10)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
             args.optimizer, model.parameters(), args.lr, args.weight_decay,
@@ -344,7 +331,7 @@ def train(args: argparse.Namespace) -> str:
         "domain_t": [T_MIN, T_MAX],
         "domain_x": [X_MIN, X_MAX],
         "sampling": pinn.sampling_settings(args)[1],
-        "fixed_dataset": args.fixed_dataset or args.engdw_fixed,
+        "fixed_dataset": args.fixed_dataset,
         "device": str(device),
         **{f"opt.{k}": v for k, v in opt_cfg.items()},
     }
@@ -420,8 +407,6 @@ def train(args: argparse.Namespace) -> str:
                     residual_partition_sizes(aux_batch) if args.partition_residuals else None
                 ),
             )
-        elif args.optimizer == "engdw":
-            loss = opt.step(main_batch)
         elif quasi_newton:
             loss = pinn.refinement_step(opt, model, main_batch, stacked_residuals)
         else:

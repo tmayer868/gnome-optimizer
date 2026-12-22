@@ -4,7 +4,7 @@ None keeps an existing automatic/default-dependent setting where supported.
 """
 
 CONFIG = {
-    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
+    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
     'optimizer': 'gnome',
     # Network: plain tanh MLP or the gated modified MLP (Wang et al. 2021). hidden / depth
     # control both. Choices: 'mlp', 'modified'.
@@ -31,9 +31,7 @@ CONFIG = {
     # Network depth: Linear-layer count for arch mlp, number of gated hidden layers for arch
     # modified.
     'depth': 6,
-    # Run in double precision on CPU. ENGD-W forces float64: the energy-metric
-    # Gauss-Newton solve targets accuracy the float32 floor (~1e-6) can't express. Forces
-    # device=cpu (MPS has no float64).
+    # Float64 runs on CUDA or CPU. MPS falls back to CPU.
     'float64': False,
     # Switch after N float32 steps, keeping optimizer state and the LR schedule.
     # None disables; 0 starts in float64. Requires N < steps. MPS switches to CPU.
@@ -86,14 +84,6 @@ CONFIG = {
             'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.05,
-            'engdw_damping': 1e-06,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_chunk': 32,
-            'engdw_fixed': False,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

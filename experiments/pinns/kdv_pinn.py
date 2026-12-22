@@ -1,4 +1,4 @@
-"""Korteweg-de Vries PINN: AdamW vs SOAP vs Gnome.
+"""Korteweg-de Vries PINN: AdamW, SOAP, Gnome, and SOAP + SS-Broyden.
 
 PDE:  u_t + η·u·u_x + μ²·u_xxx = 0,   η = 1,  x ∈ [-1, 1],  t ∈ [0, 1]
 IC:   u(0, x) = cos(πx)
@@ -36,8 +36,8 @@ optimizer. Every optimizer gets the same linear-warmup + cosine-decay schedule
 constant, which suits Gnome on MSE since its step self-anneals as the
 residual shrinks).
 
-The optimizer choices are AdamW, SOAP, Gnome, SOAP + SS-Broyden, and
-ENGD-W. The hybrid freezes one complete batch at the handoff and refines the
+The optimizer choices are AdamW, SOAP, Gnome, and SOAP + SS-Broyden.
+The hybrid freezes one complete batch at the handoff and refines the
 same weighted objective with a strong-Wolfe line search.
 
 ``--mu-sq`` controls the dispersive coefficient and defaults to ``0.022²``,
@@ -591,7 +591,7 @@ def switch_to_float64(model, opt):
 def train(args: argparse.Namespace) -> str:
     previous_dtype = torch.get_default_dtype()
     torch.set_default_dtype(
-        torch.float64 if args.float64 or args.float64_after == 0 or args.optimizer in ("engdw", "soap+ssbroyden") else torch.float32
+        torch.float64 if args.float64 or args.float64_after == 0 or args.optimizer == "soap+ssbroyden" else torch.float32
     )
     try:
         return _train(args)
@@ -623,9 +623,8 @@ def _train(args: argparse.Namespace) -> str:
     torch.manual_seed(args.seed)
     model = build_model(args.arch, args.hidden, args.depth, args.embedding, args.embed_dim, args.embed_scale).to(device)
     residual_fn = lambda model, batch: stacked_residuals(model, batch, args.mu_sq, args.weights)
-    if args.optimizer in ("soap+ssbroyden", "engdw"):
-        opt, opt_cfg, scheduler = pinn.build_extra_optimizer(
-            model, args, residual_fn, precondition_frequency=20)
+    if args.optimizer == "soap+ssbroyden":
+        opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args, precondition_frequency=20)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
             args.optimizer, model.parameters(), args.lr, args.weight_decay,
@@ -815,8 +814,6 @@ def _train(args: argparse.Namespace) -> str:
                 ),
             )
 
-        elif args.optimizer == "engdw":
-            loss = opt.step(main_batch)
         elif quasi_newton:
             loss = pinn.refinement_step(opt, model, main_batch, residual_fn)
         else:

@@ -5,7 +5,7 @@ Training budgets and sampling counts below are local defaults.
 """
 
 CONFIG = {
-    'optimizer': 'gnome',  # 'gnome', 'soap', 'adamw', or 'engdw'
+    'optimizer': 'gnome',  # 'adamw', 'soap', 'gnome', 'soap+ssbroyden'
     'seed': 0,
     'steps': 100000,
     'n_pde': 2000,
@@ -59,14 +59,6 @@ CONFIG = {
             'soap_steps': 30000,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.05,
-            'engdw_damping': 1e-07,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_chunk': 32,
-            'engdw_fixed': False,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

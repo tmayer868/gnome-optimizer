@@ -11,7 +11,7 @@ network or its 6,000-second K-FAC protocol.
 """
 
 CONFIG = {
-    'optimizer': 'gnome',  # 'gnome', 'soap', 'adamw', 'soap+ssbroyden', or 'engdw'
+    'optimizer': 'gnome',  # 'adamw', 'soap', 'gnome', 'soap+ssbroyden'
     'seed': 0,
     'steps': 100000,
     'n_pde': 3000,
@@ -65,14 +65,6 @@ CONFIG = {
             'soap_steps': 1_000,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.05,
-            'engdw_damping': 1e-07,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_chunk': 32,
-            'engdw_fixed': False,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

@@ -177,10 +177,10 @@ def test_pinn_nested_overrides_and_inactive_fixed_dataset():
     args = poisson_pinn.parse_args({
         "optimizer": "soap",
         "optimizers": {"soap": {"lr": 2e-4, "warmup_steps": 7},
-                       "gnome": {"lr": 9e-2}, "engdw": {"engdw_fixed": True}},
+                       "gnome": {"lr": 9e-2}},
     })
     assert args.lr == 2e-4 and args.warmup_steps == 7
-    assert not args.engdw_fixed and not args.fixed_dataset
+    assert not args.fixed_dataset
 
 
 def test_pinn_sweep_overrides_selected_optimizer(tmp_path):
@@ -196,7 +196,7 @@ def test_pinn_sweep_overrides_selected_optimizer(tmp_path):
     args = poisson_pinn.parse_args(["--config", str(path)])
     assert args.optimizer == "soap" and args.lr == 3e-4 and args.warmup_steps == 9
     with pytest.raises(ValueError, match="Duplicate"):
-        sweep.run_config(dict(experiment="poisson_pinn", lr=1e-3,
+        sweep.run_config(dict(experiment="poisson_pinn", optimizer="gnome", lr=1e-3,
                               optimizers={"gnome": {"lr": 1e-2}}))
 
 
@@ -229,7 +229,7 @@ def test_kaggle_config_loads():
     *[("pinns/poisson_pinn", optimizer,
        dict(steps=2, hidden=3, depth=2, n_pde=4, n_bc_per_edge=2,
             log_every=0, float64=True, soap_steps=1))
-      for optimizer in ("gnome", "soap", "adamw", "engdw", "soap+ssbroyden")],
+      for optimizer in ("gnome", "soap", "adamw", "soap+ssbroyden")],
 ])
 def test_entrypoint_trains_from_custom_config(key, optimizer, updates, tmp_path):
     config = load_config_dict(CONFIGS_DIR / (key + ".py"))

@@ -34,23 +34,7 @@ def test_fusing_preserves_function_and_laplacian(depth, fuse_every, chunks):
                                poisson.laplacian_exact(control, x), rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("bc_volume_weight", [False, True])
-def test_fused_functional_residual_matches_autograd(bc_volume_weight):
-    model = poisson.build_model("fused", 5, hidden=3, depth=5, fuse_every=2).double()
-    interior = torch.rand(3, 5, dtype=torch.float64, requires_grad=True)
-    boundary = poisson.sample_boundary(2, 5, torch.device("cpu"), torch.float64)
-    residual = poisson.make_functional_residual(model, 5, bc_volume_weight)
-    expected = torch.cat([
-        poisson.pde_residual(model, interior) / math.sqrt(3),
-        poisson.bc_residual(model, boundary) / math.sqrt(2) * (math.sqrt(10) if bc_volume_weight else 1),
-    ])
-    actual = residual(dict(model.named_parameters()), interior.detach(), boundary)
-    torch.testing.assert_close(actual, expected)
-    actual.square().sum().backward()
-    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
-
-
-@pytest.mark.parametrize("optimizer", ["gnome", "soap", "adamw", "engdw"])
+@pytest.mark.parametrize("optimizer", ["gnome", "soap", "adamw"])
 @pytest.mark.parametrize("arch", ["mlp", "fused"])
 def test_training_from_config_with_each_optimizer(tmp_path, monkeypatch, optimizer, arch):
     monkeypatch.setattr(poisson, "pick_device", lambda: torch.device("cpu"))
@@ -61,10 +45,7 @@ def test_training_from_config_with_each_optimizer(tmp_path, monkeypatch, optimiz
                   diagnostics_every=0, quiet=True, runs_dir=str(tmp_path / "runs"))
     block = config["optimizers"][optimizer]
     block["lr"] = 1e-3
-    if optimizer == "engdw":
-        block.update(engdw_chunk=2, engdw_damping=0.1, engdw_line_search=False)
-    else:
-        block["warmup_steps"] = 0
+    block["warmup_steps"] = 0
     config["optimizers"]["gnome"].update(aux_n_int=2, aux_n_bc=2)
     path = write_config(tmp_path / "config.py", config)
     args = poisson.parse_args(["--config", str(path)])

@@ -1,4 +1,4 @@
-"""Steady lid-driven cavity: AdamW vs SOAP vs Gnome vs ENGD-W.
+"""Steady lid-driven cavity: AdamW, SOAP, Gnome, and SOAP + SS-Broyden.
 
 Wang et al., arXiv:2502.00604, Table 3 / Appendix G.6. Incompressible
 Navier-Stokes on the unit square at Reynolds number 5000::
@@ -24,9 +24,7 @@ smoothed lid above, so those centerline numbers are not the training target.
 This runner follows the other PINNs: resampled collocation, static block
 weights, a tanh MLP, shared warmup/cosine schedules, and JSONL logs. It does
 not use the paper's PirateNet, random weight factorization, or gradient-norm
-loss balancing. Sampling counts, width, and depth are local defaults. ENGD-W
-uses float64 and a dense sample-space solve; keep ``n_pde`` and ``n_bc``
-small for that optimizer.
+loss balancing. Sampling counts, width, and depth are local defaults.
 
 Usage (edit the mirrored CONFIG, then run)::
 
@@ -530,7 +528,7 @@ def train(args: argparse.Namespace) -> str:
     hybrid = args.optimizer == "soap+ssbroyden"
     torch.manual_seed(args.seed)
     device = pick_device()
-    dtype = torch.float64 if args.float64 or hybrid or args.optimizer == "engdw" else torch.float32
+    dtype = torch.float64 if args.float64 or hybrid else torch.float32
     if device.type == "mps" and dtype is torch.float64:
         device = torch.device("cpu")
         if not args.quiet:
@@ -545,8 +543,8 @@ def train(args: argparse.Namespace) -> str:
     residual_fn = lambda model, batch: stacked_residuals(
         model, batch, args.re, args.lid_c0, args.weights,
     )
-    if args.optimizer in ("soap+ssbroyden", "engdw"):
-        opt, opt_cfg, scheduler = pinn.build_extra_optimizer(model, args, residual_fn)
+    if args.optimizer == "soap+ssbroyden":
+        opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
             args.optimizer, model.parameters(), args.lr, args.weight_decay,
@@ -643,8 +641,6 @@ def train(args: argparse.Namespace) -> str:
                     residual_partition_sizes(aux_batch) if args.partition_residuals else None
                 ),
             )
-        elif args.optimizer == "engdw":
-            loss = opt.step(main_batch)
         elif quasi_newton:
             loss = pinn.refinement_step(opt, model, main_batch, residual_fn)
         else:

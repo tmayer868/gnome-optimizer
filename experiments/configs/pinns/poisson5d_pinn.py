@@ -4,7 +4,7 @@ None keeps an existing automatic/default-dependent setting where supported.
 """
 
 CONFIG = {
-    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
+    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
     'optimizer': 'gnome',
     'seed': 0,
     # Compute precision. float64 pushes below the ~1e-5 single-precision floor of second-order
@@ -84,14 +84,6 @@ CONFIG = {
             'soap_steps': 2_000,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.001,
-            'engdw_damping': 6.804474e-08,
-            'engdw_line_search': False,
-            'engdw_chunk': 32,
-            'engdw_momentum': 0.0,
-            'engdw_fixed': False,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

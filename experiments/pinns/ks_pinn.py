@@ -722,7 +722,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 @pinn.preserve_default_dtype
 def train(args: argparse.Namespace) -> str:
-    double = args.float64 or args.optimizer in ("engdw", "soap+ssbroyden")
+    double = args.float64 or args.optimizer == "soap+ssbroyden"
     torch.set_default_dtype(torch.float64 if double else torch.float32)
     return _train(args)
 
@@ -772,10 +772,8 @@ def _train(args: argparse.Namespace) -> str:
             model, batch, problem, target, args.weights, args.embedding,
         )
 
-    if args.optimizer in ("soap+ssbroyden", "engdw"):
-        opt, opt_cfg, scheduler = pinn.build_extra_optimizer(
-            model, args, residual_fn, precondition_frequency=20,
-        )
+    if args.optimizer == "soap+ssbroyden":
+        opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args, precondition_frequency=20)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
             args.optimizer, model.parameters(), args.lr, args.weight_decay,
@@ -884,8 +882,6 @@ def _train(args: argparse.Namespace) -> str:
                     if args.partition_residuals else None
                 ),
             )
-        elif args.optimizer == "engdw":
-            loss = opt.step(main_batch)
         elif quasi_newton:
             loss = pinn.refinement_step(opt, model, main_batch, residual_fn)
         else:

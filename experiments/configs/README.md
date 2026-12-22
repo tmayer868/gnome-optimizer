@@ -46,7 +46,7 @@ CONFIG = {
         "gnome": {"lr": 1e-3, "eps": 1e-6},  # ...remaining Gnome settings...
         "soap": {"lr": 5e-4},                # ...remaining SOAP settings...
         "adamw": {"lr": 1e-4},               # ...remaining AdamW settings...
-        # ...other supported optimizer blocks from the supplied config...
+        "soap+ssbroyden": {"soap_steps": 10000},  # ...remaining hybrid settings...
     },
 }
 ```
@@ -88,8 +88,8 @@ and `optimizers["gnome"]["partition_residuals"]` (default `False`).
 Its boundary block combines periodic residuals for `u`, `u_x`,
 and `u_xx`, so the partition sizes are
 `[n_pde_aux, n_ic_aux, 3 * n_bc_aux]`. The BC weight multiplies the mean
-over that entire block. Weights apply to all optimizers, including ENGD and the
-L-BFGS refinement; per-term diagnostic MSEs remain unweighted.
+over that entire block. Weights apply to all four optimizers.
+Per-term diagnostic MSEs remain unweighted.
 
 Kuramoto–Sivashinsky exposes `regime` (`regular` or `chaotic`), optional
 overrides `alpha`, `beta`, `gamma`, `x_min`, and `x_max` (`None` uses the
@@ -106,36 +106,31 @@ then finish in float64 with the existing optimizer state and learning-rate
 schedule. `None` disables switching; `0` starts in float64.
 Require `0 <= N < steps` and do not combine it with `float64=True`.
 An MPS run moves to CPU at the switch. The reference retains its original
-precision, and any subsequent L-BFGS refinement uses the finishing precision.
+precision.
 
 Heat 6D supports top-level `fix_after=N` for every optimizer: resample
 for N steps, then retain the PDE/IC/BC batch sampled at zero-based step N.
 `None` keeps resampling; `0` fixes the batch from the start.
 Gnome draws fresh auxiliary subsets of the fixed blocks without replacement,
 clamping auxiliary sizes to the available points. Validation continues to use
-independent samples. ENGD-W's `engdw_fixed=True` fixes from step zero
-and takes precedence over `fix_after`.
+independent samples.
 
 Reaction and convection support top-level `fixed_dataset=True` for every
 optimizer. Gnome draws fresh auxiliary subsets of the fixed main dataset;
-validation remains independent. Their existing `optimizers["engdw"]["engdw_fixed"]`
-option still enables fixed sampling for ENGD-W, even when `fixed_dataset=False`.
+validation remains independent.
 Both also accept top-level `fix_after=None` (default), or an integer in
 `[0, steps)`. For example, `fixed_dataset=False, fix_after=5_000` resamples
 for 5,000 iterations, samples one new batch at step index 5,000, and reuses it
-thereafter. `0` freezes immediately. `fixed_dataset=True` and ENGD-W's
-`engdw_fixed=True` override the delay and freeze from step zero. SS-Broyden
+thereafter. `0` freezes immediately. `fixed_dataset=True` overrides the delay and freezes from step zero. SS-Broyden
 hybrids freeze at the earlier of `fix_after` and their optimizer handoff;
 there is no resampling during SS-Broyden. Gnome draws new auxiliary subsets
 from the fixed main batch after freezing; validation stays independently
 sampled. Logs include the requested `fix_after`, effective `fixed_from_step`,
 and a `sampling` event when the batch becomes fixed.
 
-Existing field names are retained, including `trust_region`, `beta1`, `beta2`,
-and solver-prefixed names such as `engdw_damping`. The `adamw+lbfgs` block
-contains both the AdamW phase settings and the `lbfgs_*` refinement settings.
-Each block exposes the settings that the runner already allowed for that
-optimizer; fixed optimizer defaults remain in the runner.
+The `soap+ssbroyden` block contains the SOAP warm-start settings and the
+`ssbroyden_lr` and `ssbroyden_tolerance_grad` refinement settings. See
+[shared PINN options](../../docs/pinn_options.md) for setup and sampling.
 
 The ViT also uses named optimizer blocks, along with model/data/training groups.
 Other configs use flat keys matching the former argument names, with underscores

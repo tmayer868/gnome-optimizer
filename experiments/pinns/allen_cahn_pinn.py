@@ -1,4 +1,4 @@
-"""Allen-Cahn PINN: AdamW vs SOAP vs Gnome.
+"""Allen-Cahn PINN: AdamW, SOAP, Gnome, and SOAP + SS-Broyden.
 
 PDE:  u_t + 5u³ - 5u - 0.0001·u_xx = 0,    x ∈ [-1, 1],  t ∈ [0, 1]
 IC:   u(0, x) = x²·cos(πx)
@@ -474,8 +474,7 @@ def train(args: argparse.Namespace) -> str:
     previous_dtype = torch.get_default_dtype()
     torch.set_default_dtype(
         torch.float64 if (args.float64 or args.float64_after == 0 or
-                          (args.optimizer == "soap+ssbroyden" and args.soap_steps == 0)
-                          or args.optimizer == "engdw")
+                          (args.optimizer == "soap+ssbroyden" and args.soap_steps == 0))
         else torch.float32
     )
     try:
@@ -509,10 +508,7 @@ def _train(args: argparse.Namespace) -> str:
         build_embedding(args.embedding, args.embed_dim, args.embed_scale),
         args.hidden, args.depth, args.fuse_every,
     ).to(device)
-    if args.optimizer == "engdw":
-        residual_fn = lambda model, batch: stacked_residuals(model, batch, use_bc, args.weights)
-        opt, opt_cfg, scheduler = pinn.build_extra_optimizer(model, args, residual_fn)
-    elif hybrid:
+    if hybrid:
         opt, opt_cfg, scheduler = build_soap_phase(model, args, precondition_frequency=1)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
@@ -524,7 +520,7 @@ def _train(args: argparse.Namespace) -> str:
             basis_transport=args.basis_transport,
         )
 
-    fixed_from_step = 0 if args.fixed_dataset or args.engdw_fixed else args.fix_after
+    fixed_from_step = 0 if args.fixed_dataset else args.fix_after
     if hybrid:
         fixed_from_step = (args.soap_steps if fixed_from_step is None
                            else min(fixed_from_step, args.soap_steps))
@@ -565,7 +561,7 @@ def _train(args: argparse.Namespace) -> str:
         "n_pde_aux": n_pde_aux,
         "n_ic_aux": n_ic_aux,
         "n_bc_aux": n_bc_aux,
-        "fixed_dataset": args.fixed_dataset or args.engdw_fixed,
+        "fixed_dataset": args.fixed_dataset,
         "fix_after": args.fix_after,
         "fixed_from_step": fixed_from_step,
         "sampling": sampling,
@@ -700,8 +696,6 @@ def _train(args: argparse.Namespace) -> str:
                     residual_partition_sizes(aux_batch, use_bc) if args.partition_residuals else None
                 ),
             )
-        elif args.optimizer == "engdw":
-            loss = opt.step(main_batch)
         elif quasi_newton:
             def closure():
                 opt.zero_grad()

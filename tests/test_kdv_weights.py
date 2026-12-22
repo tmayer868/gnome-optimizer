@@ -4,11 +4,10 @@ import pytest
 import torch
 
 from experiments.pinns import kdv_pinn as kdv
-from experiments.common.pinn_options import make_autograd_engdw_functions
 
 
 @pytest.mark.parametrize("weights", [(0.25, 2., 3.), (0., 1., 0.)])
-def test_weighted_objective_and_engd_jacobian_agree(weights):
+def test_weighted_objective_matches_stacked_residuals(weights):
     torch.manual_seed(5)
     model = kdv.build_model("mlp", 3, 2, "none").double()
     batch = tuple(t.double() for t in kdv.sample_batch(3, 2, 1, torch.device("cpu")))
@@ -19,17 +18,6 @@ def test_weighted_objective_and_engd_jacobian_agree(weights):
     stacked = kdv.stacked_residuals(model, batch, weights=weights)
     torch.testing.assert_close(stacked.square().mean(), expected)
     assert kdv.residual_partition_sizes(batch) == [3, 2, 3]
-    residual_fn, jacobian_fn = make_autograd_engdw_functions(
-        model, lambda model, batch: kdv.stacked_residuals(model, batch, weights=weights), 2)
-    params = dict(model.named_parameters())
-    r = residual_fn(params, batch).flatten()
-    jac = jacobian_fn(params, batch)
-    jac = torch.cat([jac[k].flatten(1) for k in params], 1)
-    torch.testing.assert_close(r.square().sum(), expected)
-    grads = torch.autograd.grad(expected, tuple(model.parameters()))
-    gradient = torch.cat([g.flatten() for g in grads])
-    torch.testing.assert_close(2 * jac.T @ r, gradient)
-
 
 
 @pytest.mark.parametrize("weights", [[1., -1., 1.], [1., 1.], [1., float("nan"), 1.]])
@@ -40,7 +28,7 @@ def test_invalid_weights_rejected(weights):
 
 @pytest.mark.parametrize("optimizer,partition", [
     ("gnome", True), ("gnome", False), ("soap", False),
-    ("adamw", False), ("soap+ssbroyden", False), ("engdw", False),
+    ("adamw", False), ("soap+ssbroyden", False),
 ])
 def test_training_uses_weights_and_actual_auxiliary_partitions(tmp_path, monkeypatch, optimizer, partition):
     monkeypatch.setattr(kdv, "pick_device", lambda: torch.device("cpu"))

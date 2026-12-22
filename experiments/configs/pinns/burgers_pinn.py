@@ -4,7 +4,7 @@ None keeps an existing automatic/default-dependent setting where supported.
 """
 
 CONFIG = {
-    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
+    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
     'optimizer': 'soap+ssbroyden',
     'seed': 0,
     # Use double precision for training and evaluation; falls back to CPU on MPS, which has no
@@ -73,14 +73,6 @@ CONFIG = {
             'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'engdw_damping': 1e-06,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': False,
-            'engdw_chunk': 32,
-            'engdw_fixed': False,
-            'lr': 0.001,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

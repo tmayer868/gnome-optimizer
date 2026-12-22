@@ -4,7 +4,7 @@ None keeps an existing automatic/default-dependent setting where supported.
 """
 
 CONFIG = {
-    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
+    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
     'optimizer': 'soap+ssbroyden',
     # Reaction coefficient. Vanilla whole-domain PINNs are already near 100% relative error at
     # rho=5; rho=10 is the harder published rung.
@@ -30,14 +30,14 @@ CONFIG = {
     # Validation still samples fresh points.
     'fixed_dataset': False,
     # Resample N steps, then freeze PDE/IC/BC points. None disables delayed freezing.
-    # fixed_dataset / engdw_fixed freeze from step 0; SS-Broyden freezes by its handoff.
+    # fixed_dataset freezes from step 0; SS-Broyden freezes by its handoff.
     'fix_after': None,
     # Network width; 50 matches the published model.
     'hidden': 55,
     # Linear-layer count for MLP/fused (four hidden layers at the default); gated hidden-layer
     # count for modified variants.
     'depth': 6,
-    # Use float64 (always enabled for ENGD-W), falling back to CPU when the selected device is
+    # Use float64, falling back to CPU when the selected device is
     # MPS.
     'float64': True,
     # Write Gnome internals every N steps; zero disables it.
@@ -86,14 +86,6 @@ CONFIG = {
             'soap_steps': 5_000,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.001,
-            'engdw_damping': 1e-06,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_fixed': True,
-            'engdw_chunk': 32,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

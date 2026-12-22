@@ -54,26 +54,8 @@ def test_uniform_ball_surface_and_independent_evaluation_rng():
         torch.testing.assert_close(a, b, rtol=0, atol=0)
 
 
-def test_engdw_residual_and_jacobian_match_autograd():
-    torch.manual_seed(8)
-    model = heat.PINN(hidden=3, depth=2).double()
-    batch = heat.sample_batch(3, 2, 4, torch.device("cpu"), torch.float64)
-    params = dict(model.named_parameters())
-    residual, jacobian = heat.make_engdw_functions(model, chunk_size=2)
-    actual = residual(params, batch)
-    stacked = heat.stacked_residuals(model, batch)
-    normalized = stacked / stacked.shape[0] ** .5
-    torch.testing.assert_close(actual.flatten(), normalized)
-    jac = jacobian(params, batch)
-    # Compare all rows, including spatial derivatives in PDE and Neumann BC.
-    for row in range(len(actual)):
-        grads = torch.autograd.grad(normalized[row], tuple(params.values()), retain_graph=True)
-        for (name, _), grad in zip(params.items(), grads):
-            torch.testing.assert_close(jac[name][row], grad)
-
-
 @pytest.mark.parametrize("optimizer,partition", [
-    ("gnome", False), ("gnome", True), ("soap", False), ("adamw", False), ("engdw", False),
+    ("gnome", False), ("gnome", True), ("soap", False), ("adamw", False),
 ])
 def test_training_smoke(tmp_path, monkeypatch, optimizer, partition):
     monkeypatch.setattr(heat, "pick_device", lambda: torch.device("cpu"))
@@ -93,13 +75,12 @@ def test_training_smoke(tmp_path, monkeypatch, optimizer, partition):
     assert torch.isfinite(torch.tensor(records[-1]["final_rel_l2"]))
 
 
-@pytest.mark.parametrize("optimizer,fix_after,engdw_fixed", [
-    ("gnome", None, False), ("gnome", 0, False), ("gnome", 2, False),
-    ("soap", 2, False), ("adamw", 2, False), ("engdw", 2, False),
-    ("engdw", 2, True),
+@pytest.mark.parametrize("optimizer,fix_after", [
+    ("gnome", None), ("gnome", 0), ("gnome", 2),
+    ("soap", 2), ("adamw", 2),
 ])
 def test_fix_after_keeps_training_batch_and_auxiliary_subsets(
-    tmp_path, monkeypatch, optimizer, fix_after, engdw_fixed,
+    tmp_path, monkeypatch, optimizer, fix_after,
 ):
     monkeypatch.setattr(heat, "pick_device", lambda: torch.device("cpu"))
     training, validation = [], []
@@ -108,26 +89,20 @@ def test_fix_after_keeps_training_batch_and_auxiliary_subsets(
         return [torch.cat(coords, 1).detach().clone() for coords in batch]
 
     original_residuals = heat.stacked_residuals
-    original_step = heat.ENGDW.step
     original_terms = heat.term_losses
 
     def residuals(model, batch):
         training.append(snapshot(batch))
         return original_residuals(model, batch)
 
-    def engdw_step(self, batch):
-        training.append(snapshot(batch))
-        return original_step(self, batch)
-
     def terms(model, batch):
         validation.append(snapshot(batch))
         return original_terms(model, batch)
 
     monkeypatch.setattr(heat, "stacked_residuals", residuals)
-    monkeypatch.setattr(heat.ENGDW, "step", engdw_step)
     monkeypatch.setattr(heat, "term_losses", terms)
     args = heat.parse_args(dict(
-        optimizer=optimizer, fix_after=fix_after, engdw_fixed=engdw_fixed,
+        optimizer=optimizer, fix_after=fix_after,
         steps=4, hidden=3, depth=2, n_pde=4, n_ic=3, n_bc=2,
         n_eval=12, dtype="float64", warmup_steps=0, log_every=1, quiet=True,
         runs_dir=str(tmp_path), partition_residuals=True,
@@ -135,7 +110,7 @@ def test_fix_after_keeps_training_batch_and_auxiliary_subsets(
     path = heat.train(args)
     main = training[::2] if optimizer == "gnome" else training
     assert len(main) == len(validation) == 4
-    fixed_from = 0 if engdw_fixed else fix_after
+    fixed_from = fix_after
     for step in range(4):
         for block in range(3):
             if step > 0:

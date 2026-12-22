@@ -25,8 +25,6 @@ def test_exact_solution_satisfies_pde_and_conditions():
     for residual in (heat.pde_residual(model, *pde),
                      heat.ic_residual(model, *ic), heat.bc_residual(model, *bc)):
         assert residual.abs().max() < 1e-14
-    residual, _ = heat.make_engdw_functions(model, chunk_size=3)
-    assert residual({}, (pde, ic, bc)).abs().max() < 1e-14
 
 
 @pytest.mark.parametrize('weights', [
@@ -43,9 +41,6 @@ def test_pde_uses_all_four_spatial_second_derivatives_and_time_first(weights):
     expected = 2 * batch[0][0] - 0.5 * sum(weights)
     model = Polynomial()
     torch.testing.assert_close(heat.pde_residual(model, *batch[0]), expected,
-                               rtol=1e-13, atol=1e-13)
-    residual, _ = heat.make_engdw_functions(model, chunk_size=3)
-    torch.testing.assert_close(residual({}, batch)[:11] * math.sqrt(11), expected,
                                rtol=1e-13, atol=1e-13)
 
 
@@ -87,11 +82,6 @@ def test_nonhomogeneous_dirichlet_on_each_of_eight_faces(axis, face):
 
     expected_residual = 1 + t + sum(spatial) - expected
     torch.testing.assert_close(heat.bc_residual(Probe(), t, *spatial), expected_residual)
-    # ENGD-W must subtract the same time-dependent targets, including on x_i=0.
-    residual, _ = heat.make_engdw_functions(Probe(), chunk_size=3)
-    batch = ((t, *spatial), tuple(spatial), (t, *spatial))
-    torch.testing.assert_close(residual({}, batch)[-len(t):] * math.sqrt(len(t)),
-                               expected_residual)
 
 
 def test_reference_decay_and_pde_independently():
@@ -240,104 +230,3 @@ def test_training_smoke(tmp_path, monkeypatch, optimizer, dtype):
 def test_invalid_config(overrides):
     with pytest.raises(SystemExit):
         heat.parse_args(overrides)
-
-
-@pytest.mark.parametrize('chunk', [1, 3, 32])
-def test_engdw_jacobian_and_update(chunk):
-    from torch.nn.utils import parameters_to_vector
-
-    torch.manual_seed(42)
-    model = heat.PINN(hidden=3, depth=3).double()
-    batch = heat.sample_batch(5, 3, 2, torch.device('cpu'), torch.float64)
-    residual, jacobian = heat.make_engdw_functions(model, chunk)
-    params = dict(model.named_parameters())
-    stacked = heat.stacked_residuals(model, batch)
-    expected = stacked.flatten() / math.sqrt(stacked.numel())
-    torch.testing.assert_close(residual(params, batch).flatten(), expected,
-                               rtol=1e-12, atol=1e-12)
-    J = torch.stack([
-        torch.cat([g.flatten() for g in torch.autograd.grad(
-            row, tuple(params.values()), retain_graph=True)]) for row in expected
-    ])
-    actual = jacobian(params, batch)
-    torch.testing.assert_close(torch.cat([actual[k].flatten(1) for k in params], 1),
-                               J, rtol=1e-10, atol=1e-11)
-    theta = parameters_to_vector(model.parameters()).detach().clone()
-    damping, lr = 1e-3, 0.05
-    # Independent parameter-space least squares vs ENGD-W's sample-space solve.
-    matrix = torch.cat((J, math.sqrt(damping) * torch.eye(theta.numel(), dtype=theta.dtype)))
-    rhs = torch.cat((expected.detach(), torch.zeros_like(theta)))
-    delta = torch.linalg.lstsq(matrix, rhs, driver='gelsd').solution
-    opt = heat.ENGDW(model, residual, jacobian_fn=jacobian, lr=lr, damping=damping)
-    assert opt.step(batch) == pytest.approx(expected.square().sum().item())
-    torch.testing.assert_close(parameters_to_vector(model.parameters()), theta - lr * delta,
-                               rtol=1e-9, atol=1e-10)
-
-
-@pytest.mark.parametrize('fixed', [False, True])
-@pytest.mark.parametrize('line_search', [False, True])
-def test_engdw_training(tmp_path, monkeypatch, fixed, line_search):
-    monkeypatch.setattr(heat, 'pick_device', lambda: torch.device('mps'))
-    training, validation = [], []
-    original_step, original_terms = heat.ENGDW.step, heat.term_losses
-    evaluations = []
-    original_eval = heat.eval_rel_l2
-
-    def evaluate(model, coords, ref):
-        evaluations.append((coords, ref))
-        return original_eval(model, coords, ref)
-
-    def step(self, batch):
-        training.append(tuple(t.clone() for block in batch for t in block))
-        return original_step(self, batch)
-
-    def terms(model, batch):
-        validation.append(batch[0][0].clone())
-        return original_terms(model, batch)
-
-    monkeypatch.setattr(heat.ENGDW, 'step', step)
-    monkeypatch.setattr(heat, 'term_losses', terms)
-    monkeypatch.setattr(heat, 'eval_rel_l2', evaluate)
-    args = heat.parse_args(dict(
-        optimizer='engdw', dtype='float32', hidden=3, depth=3, steps=3,
-        n_pde=5, n_ic=3, n_bc=2, n_eval=103, eval_seed=1234, log_every=2,
-        engdw_chunk=3, engdw_damping=0.001, engdw_momentum=0.9,
-        engdw_fixed=fixed, engdw_line_search=line_search,
-        lr=0.05, quiet=True, runs_dir=str(tmp_path),
-    ))
-    threads, dtype = torch.get_num_threads(), torch.get_default_dtype()
-    torch.set_num_threads(1)
-    try:
-        records = [json.loads(line) for line in Path(heat.train(args)).read_text().splitlines()]
-    finally:
-        torch.set_num_threads(threads)
-    assert torch.get_default_dtype() == dtype
-    cfg = records[0]['hyperparameters']
-    assert cfg['dtype'] == 'float64' and cfg['device'] == 'cpu'
-    assert cfg['opt.schedule'] == 'none' and cfg['opt.weight_decay'] == 0
-    assert cfg['opt.momentum'] == 0.9 and cfg['opt.damping'] == 0.001
-    assert cfg['n_pde_aux'] == cfg['n_ic_aux'] == cfg['n_bc_aux'] == 0
-    assert cfg['fixed_dataset'] == fixed
-    assert all(torch.equal(a, b) for a, b in zip(training[0], training[1])) == fixed
-    assert all(t.dtype == torch.float64 for t in training[0])
-    assert not torch.equal(validation[0], training[0][0])
-    assert not torch.equal(validation[0], validation[1])
-    assert len(evaluations) == 2
-    assert evaluations[0][0] is evaluations[1][0]
-    assert evaluations[0][1] is evaluations[1][1]
-    metrics = [r['metrics'] for r in records if r['type'] == 'train']
-    assert len(metrics) == 3 and all(math.isfinite(m['loss']) for m in metrics)
-    assert all(m['lr'] in (cfg['opt.ls_grid'] if line_search else [0.05]) for m in metrics)
-    assert [r['step'] for r in records if r['type'] == 'val'] == [2, 3]
-    assert records[-1]['completed'] and math.isfinite(records[-1]['final_rel_l2'])
-
-
-@pytest.mark.parametrize('overrides', [
-    {'engdw_damping': 0}, {'engdw_damping': float('nan')},
-    {'engdw_momentum': 1}, {'engdw_momentum': -0.1}, {'engdw_chunk': 0},
-    {'lr': 0}, {'diagnostics_every': 1},
-    {'optimizer': 'adamw', 'engdw_fixed': True},
-])
-def test_invalid_engdw_config(overrides):
-    with pytest.raises(SystemExit):
-        heat.parse_args({'optimizer': 'engdw', **overrides})

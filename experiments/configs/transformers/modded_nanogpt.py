@@ -43,7 +43,7 @@ CONFIG = {
     'shampoo_beta': 0.99,
     'precondition_frequency': 5,
     'max_precond_dim': 4096,
-    # Gnome relative L2 trust radius; 0 disables
+    # Gnome per-tensor RMS update limit. Set to 0 to skip the damping solve.
     'trust_region': 1.0,
     # 0 disables clipping (reference default)
     'max_grad_norm': 0,

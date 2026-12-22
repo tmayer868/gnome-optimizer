@@ -433,7 +433,7 @@ def train(args: argparse.Namespace) -> str:
     hybrid = args.optimizer == "soap+ssbroyden"
     torch.manual_seed(args.seed)
     device = pick_device()
-    if args.float64 or hybrid or args.optimizer == "engdw":
+    if args.float64 or hybrid:
         torch.set_default_dtype(torch.float64)
         if device.type == "mps":
             device = torch.device("cpu")
@@ -458,9 +458,8 @@ def train(args: argparse.Namespace) -> str:
     ).to(device)
 
     residual_fn = lambda model, batch: stacked_residuals(model, data_pool, batch, block_weights)
-    if args.optimizer in ("soap+ssbroyden", "engdw"):
-        opt, opt_cfg, scheduler = pinn.build_extra_optimizer(
-            model, args, residual_fn, precondition_frequency=10)
+    if args.optimizer == "soap+ssbroyden":
+        opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args, precondition_frequency=10)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
             args.optimizer, model.parameters(), args.lr, args.weight_decay,
@@ -574,8 +573,6 @@ def train(args: argparse.Namespace) -> str:
                 return r, torch.zeros_like(r)
 
             loss = opt.step(main_closure, aux_closure)
-        elif args.optimizer == "engdw":
-            loss = opt.step(pde_batch)
         elif quasi_newton:
             loss = pinn.refinement_step(opt, model, pde_batch, residual_fn)
         else:

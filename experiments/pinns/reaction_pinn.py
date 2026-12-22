@@ -1,4 +1,4 @@
-"""1D reaction PINN: AdamW vs SOAP vs Gnome vs ENGD-W.
+"""1D reaction PINN: AdamW, SOAP, Gnome, and SOAP + SS-Broyden.
 
 PDE:  u_t - rho*u*(1-u) = 0,    x in [0, 2*pi],  t in [0, 1]
 IC:   u(0, x) = exp(-(x-pi)^2 / (2*(pi/4)^2))
@@ -28,7 +28,7 @@ order-of-magnitude anchor rather than a bit-for-bit reproduction.
 
 Set ``fixed_dataset=True`` in the config to sample training points once for
 any optimizer. Gnome draws fresh auxiliary subsets of those points; validation
-remains independent. ``engdw_fixed`` remains an ENGD-W-only compatibility alias.
+remains independent.
 Set ``fix_after=N`` to resample for N steps, then reuse PDE/IC/BC points.
 ``None`` preserves default sampling; ``fixed_dataset=True`` overrides the delay.
 SS-Broyden hybrids freeze no later than their optimizer handoff.
@@ -47,9 +47,6 @@ Usage:
     uv run -m experiments.pinns.reaction_pinn
     # Edit experiments/configs/pinns/reaction_pinn.py: optimizer='soap', rho=10.0
     uv run -m experiments.pinns.reaction_pinn
-    # Edit experiments/configs/pinns/reaction_pinn.py: optimizer='engdw', rho=5.0, steps=1000
-    # In CONFIG["optimizers"]['engdw']: engdw_line_search=True, engdw_damping=1e-06, engdw_chunk=128
-    uv run -m experiments.pinns.reaction_pinn
     # Edit experiments/configs/pinns/reaction_pinn.py: optimizer='gnome', rho=5.0, arch='fused-modified', fuse_every=2, depth=6
     uv run -m experiments.pinns.reaction_pinn
 """
@@ -64,9 +61,8 @@ import time
 import torch
 import torch.autograd as autograd
 import torch.nn as nn
-from torch.func import functional_call, jacrev, vmap
 
-from experiments.baselines import ENGDW, SOAP
+from experiments.baselines import SOAP
 from experiments.common import (
     DIVERGED_EXIT,
     FusedMLP,
@@ -277,73 +273,6 @@ def eval_rel_l2(
 
 # ========================= Optimizer factory =========================
 
-def make_engdw_functions(
-    model: nn.Module, rho: float, use_bc: bool = True, chunk_size: int | None = 32,
-    weights=(1.0, 1.0, 1.0),
-):
-    """Return the normalized ENGD-W residual and its per-sample Jacobian.
-
-    Its squared norm equals ``stacked_residuals(...).square().mean()``.
-    ENGD-W uses half this value as its energy; damping therefore belongs to
-    J.T @ J for this normalization, independently of total batch size.
-
-    torch.func input differentiation allows jacrev to differentiate through
-    u_t as well as the nonlinear reaction term. The PDE Jacobian is
-    d_theta(u_t) - rho * (1 - 2*u) * d_theta(u).
-    """
-    def u_single(params, tx):
-        return functional_call(
-            model, params, (tx[0:1].reshape(1, 1), tx[1:2].reshape(1, 1))
-        ).squeeze()
-
-    du = jacrev(u_single, argnums=1)
-
-    def pde_single(params, tx):
-        u = u_single(params, tx)
-        return du(params, tx)[0] - rho * u * (1.0 - u)
-
-    def ic_single(params, x):
-        tx = torch.cat((torch.zeros_like(x), x))
-        return u_single(params, tx) - initial_condition(x).squeeze()
-
-    def bc_single(params, t):
-        left = torch.cat((t, torch.full_like(t, X_MIN)))
-        right = torch.cat((t, torch.full_like(t, X_MAX)))
-        return u_single(params, left) - u_single(params, right)
-
-    def residual(params, batch):
-        t_pde, x_pde, x_ic, t_bc = batch
-        r_pde = vmap(pde_single, in_dims=(None, 0))(
-            params, torch.cat((t_pde, x_pde), dim=1)
-        )
-        u_ic = functional_call(model, params, (torch.zeros_like(x_ic), x_ic))
-        blocks = [r_pde, (u_ic - initial_condition(x_ic)).reshape(-1)]
-        if use_bc:
-            u_l = functional_call(model, params, (t_bc, torch.full_like(t_bc, X_MIN)))
-            u_r = functional_call(model, params, (t_bc, torch.full_like(t_bc, X_MAX)))
-            blocks.append((u_l - u_r).reshape(-1))
-        return torch.cat([r * math.sqrt(w / r.numel()) for r, w in zip(blocks, weights)]).unsqueeze(1)
-
-    def jacobian(params, batch):
-        t_pde, x_pde, x_ic, t_bc = batch
-        blocks = [(pde_single, torch.cat((t_pde, x_pde), dim=1)),
-                  (ic_single, x_ic)]
-        if use_bc:
-            blocks.append((bc_single, t_bc))
-        # Samples are independent. vmap(jacrev(one residual)) computes only
-        # the necessary N parameter gradients, rather than differentiating
-        # a batched forward N times with mostly-zero cotangents.
-        jacobians = []
-        for (fn, points), weight in zip(blocks, weights):
-            block = vmap(jacrev(fn), in_dims=(None, 0), chunk_size=chunk_size)(
-                params, points
-            )
-            jacobians.append({k: v * math.sqrt(weight / len(points)) for k, v in block.items()})
-        return {k: torch.cat([block[k] for block in jacobians]) for k in params}
-
-    return residual, jacobian
-
-
 def build_optimizer(
     name: str,
     params,
@@ -432,8 +361,6 @@ def train(args: argparse.Namespace) -> str:
     phase_steps = warm_start_steps(args) if hybrid else args.steps
     if hybrid:
         validate_ssbroyden(args)
-    if args.engdw_fixed and args.optimizer != "engdw":
-        raise SystemExit("--engdw-fixed requires --optimizer engdw")
     if args.rho < 0.0:
         raise SystemExit("--rho must be non-negative")
     if args.aux_frac <= 0.0:
@@ -442,7 +369,7 @@ def train(args: argparse.Namespace) -> str:
         raise SystemExit("sample counts and --steps must be positive")
     if args.diagnostics_every > 0 and not is_gnome:
         raise SystemExit("--diagnostics-every is Gnome-only")
-    fixed_dataset = args.fixed_dataset or args.engdw_fixed
+    fixed_dataset = args.fixed_dataset
     fixed_from_step = 0 if fixed_dataset else args.fix_after
     if hybrid:
         # Quasi-Newton curvature pairs require the same objective across steps.
@@ -451,18 +378,9 @@ def train(args: argparse.Namespace) -> str:
     sampling = ("fixed" if fixed_from_step == 0 else
                 "resample_then_fixed" if args.fix_after is not None else
                 f"resample_{warm_start}_then_fixed" if hybrid else "resample_each_step")
-    if args.optimizer == "engdw":
-        if not math.isfinite(args.engdw_momentum) or not 0 <= args.engdw_momentum < 1:
-            raise SystemExit("--engdw-momentum must be finite and in [0, 1)")
-        if not math.isfinite(args.engdw_damping) or args.engdw_damping <= 0:
-            raise SystemExit("--engdw-damping must be finite and positive")
-        if args.engdw_chunk < 1:
-            raise SystemExit("--engdw-chunk must be positive")
-        if not math.isfinite(args.lr) or args.lr < 0:
-            raise SystemExit("--lr must be finite and non-negative")
 
     device = pick_device()
-    if args.float64 or hybrid or args.optimizer == "engdw":
+    if args.float64 or hybrid:
         torch.set_default_dtype(torch.float64)
         if device.type == "mps":
             if not args.quiet:
@@ -482,27 +400,7 @@ def train(args: argparse.Namespace) -> str:
         args.fuse_every,
         init_bound=args.init_bound,
     ).to(device)
-    if args.optimizer == "engdw":
-        residual_fn, jacobian_fn = make_engdw_functions(
-            model, args.rho, use_bc, chunk_size=args.engdw_chunk, weights=args.weights,
-        )
-        opt = ENGDW(
-            model, residual_fn, jacobian_fn=jacobian_fn,
-            lr=args.lr, damping=args.engdw_damping,
-            momentum=args.engdw_momentum,
-            line_search=args.engdw_line_search, chunk_size=args.engdw_chunk,
-        )
-        opt_cfg = dict(
-            lr=args.lr, damping=args.engdw_damping,
-            momentum=args.engdw_momentum,
-            line_search=args.engdw_line_search,
-            ls_grid=opt.ls_grid if args.engdw_line_search else None,
-            chunk_size=args.engdw_chunk, weight_decay=0.0, schedule="none",
-            jacobian="vmap(jacrev(single_residual))",
-            energy="0.5 * sum(block MSEs)", residual_scaling="1/sqrt(N_block)",
-        )
-        scheduler = None
-    elif hybrid:
+    if hybrid:
         opt, opt_cfg, scheduler = build_soap_phase(model, args)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
@@ -640,8 +538,6 @@ def train(args: argparse.Namespace) -> str:
                     residual_partition_sizes(aux_batch, use_bc) if args.partition_residuals else None
                 ),
             )
-        elif args.optimizer == "engdw":
-            loss = opt.step(main_batch)
         elif quasi_newton:
             def closure():
                 opt.zero_grad()

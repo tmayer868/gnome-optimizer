@@ -1,4 +1,8 @@
-# Gnome with Armijo backtracking
+# Gnome with Armijo backtracking (historical)
+
+This document describes an earlier experiment. The current PINN runners
+support [four optimizer choices](pinn_options.md) and do not expose these
+line-search settings.
 
 Reaction, convection, and Allen–Cahn expose these fields inside their
 `CONFIG['optimizers']['gnome']` blocks:

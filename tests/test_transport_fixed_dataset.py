@@ -20,57 +20,47 @@ def torch_settings():
 
 @pytest.mark.parametrize("name", ["reaction", "convection"])
 @pytest.mark.parametrize("embed", ["none", "periodic"])
-@pytest.mark.parametrize("optimizer,fixed,legacy", [
-    *[(opt, fixed, False) for opt in ("gnome", "soap", "adamw", "engdw") for fixed in (False, True)],
-    ("engdw", False, True),
-])
-def test_fixed_sampling_across_optimizers(tmp_path, monkeypatch, name, embed, optimizer, fixed, legacy):
+@pytest.mark.parametrize("optimizer", ["gnome", "soap", "adamw"])
+@pytest.mark.parametrize("fixed", [False, True])
+def test_fixed_sampling_across_optimizers(tmp_path, monkeypatch, name, embed, optimizer, fixed):
     module = importlib.import_module(f"experiments.pinns.{name}_pinn")
     monkeypatch.setattr(module, "pick_device", lambda: torch.device("cpu"))
     reference_name = f"{name}_reference"
     reference = getattr(module, reference_name)
     monkeypatch.setattr(module, reference_name, lambda value: reference(value, nt=4, nx=5))
     training, validation = [], []
-    residuals, terms, step = module.stacked_residuals, module.term_losses, module.ENGDW.step
+    residuals, terms = module.stacked_residuals, module.term_losses
 
     def capture_residuals(model, batch, *args):
         training.append(tuple(t.clone() for t in batch))
         return residuals(model, batch, *args)
-
-    def capture_step(self, batch):
-        training.append(tuple(t.clone() for t in batch))
-        return step(self, batch)
 
     def capture_terms(model, batch, *args):
         validation.append(tuple(t.clone() for t in batch))
         return terms(model, batch, *args)
 
     monkeypatch.setattr(module, "stacked_residuals", capture_residuals)
-    monkeypatch.setattr(module.ENGDW, "step", capture_step)
     monkeypatch.setattr(module, "term_losses", capture_terms)
     config = load_config_dict(default_config_path(module.__file__))
     config.update(optimizer=optimizer, embedding=embed, arch="mlp", hidden=3, depth=3, steps=3,
                   n_pde=5, n_ic=3, n_bc=2, fixed_dataset=fixed, float64=True,
                   log_every=1, diagnostics_every=0, quiet=True, runs_dir=str(tmp_path / "runs"))
-    config["optimizers"]["engdw"].update(engdw_fixed=legacy, engdw_damping=0.01,
-                                           engdw_line_search=False, engdw_chunk=2)
     config["optimizers"][optimizer]["lr"] = 1e-3
     config["optimizers"]["gnome"]["aux_frac"] = 0.5
     path = write_config(tmp_path / "fixed.py", config)
     args = module.parse_args(["--config", str(path)])
     records = [json.loads(line) for line in Path(module.train(args)).read_text().splitlines()]
-    effective_fixed = fixed or legacy
     main = training[::2] if optimizer == "gnome" else training
     assert len(main) == len(validation) == 3
     for batch in main[1:]:
         for original, current in zip(main[0], batch):
-            assert torch.equal(original, current) == effective_fixed
+            assert torch.equal(original, current) == fixed
     for batch in validation:
         assert not any(torch.equal(batch[0], b[0]) for b in main)
     assert not torch.equal(validation[0][0], validation[1][0])
     if optimizer == "gnome":
         for batch, aux in zip(main, training[1::2]):
-            if effective_fixed:
+            if fixed:
                 pairs, subset_pairs = torch.cat(batch[:2], 1), torch.cat(aux[:2], 1)
                 assert (subset_pairs[:, None] == pairs[None]).all(-1).any(-1).all()
                 for points, subset in zip(batch, aux):
@@ -79,10 +69,10 @@ def test_fixed_sampling_across_optimizers(tmp_path, monkeypatch, name, embed, op
             else:
                 assert not torch.isin(aux[0], batch[0]).all()
     meta = records[0]["hyperparameters"]
-    assert meta["fixed_dataset"] == effective_fixed
-    assert meta["sampling"] == ("fixed" if effective_fixed else "resample_each_step")
+    assert meta["fixed_dataset"] == fixed
+    assert meta["sampling"] == ("fixed" if fixed else "resample_each_step")
     assert meta["aux_sampling"] == (
-        ("subsample_fixed_main_each_step" if effective_fixed else "resample_each_step")
+        ("subsample_fixed_main_each_step" if fixed else "resample_each_step")
         if optimizer == "gnome" else None
     )
     assert records[-1]["completed"]
@@ -111,7 +101,7 @@ def test_invalid_fixed_configuration(name, overrides):
 
 
 @pytest.mark.parametrize("name", ["reaction", "convection"])
-@pytest.mark.parametrize("optimizer", ["gnome", "soap", "adamw", "engdw",
+@pytest.mark.parametrize("optimizer", ["gnome", "soap", "adamw",
                                        "soap+ssbroyden"])
 @pytest.mark.parametrize("fix_after,fixed", [(0, False), (1, False), (2, False),
                                            (4, False), (2, True)])
@@ -125,7 +115,7 @@ def test_delayed_freezing(tmp_path, monkeypatch, name, optimizer, fix_after, fix
     main, auxiliary, validation = {}, {}, []
     active_step = [0]
     residuals, terms = module.stacked_residuals, module.term_losses
-    engdw_step, log_train = module.ENGDW.step, module.RunLogger.log_train
+    log_train = module.RunLogger.log_train
 
     def capture_main(batch):
         saved = tuple(t.detach().clone() for t in batch)
@@ -143,10 +133,6 @@ def test_delayed_freezing(tmp_path, monkeypatch, name, optimizer, fix_after, fix
             auxiliary[active_step[0]] = tuple(t.detach().clone() for t in batch)
         return residuals(model, batch, *args)
 
-    def capture_engdw_step(opt, batch):
-        capture_main(batch)
-        return engdw_step(opt, batch)
-
     def capture_terms(model, batch, *args):
         validation.append(tuple(t.detach().clone() for t in batch))
         return terms(model, batch, *args)
@@ -156,15 +142,13 @@ def test_delayed_freezing(tmp_path, monkeypatch, name, optimizer, fix_after, fix
         active_step[0] = step + 1
 
     monkeypatch.setattr(module, "stacked_residuals", capture_residuals)
-    monkeypatch.setattr(module.ENGDW, "step", capture_engdw_step)
     monkeypatch.setattr(module, "term_losses", capture_terms)
     monkeypatch.setattr(module.RunLogger, "log_train", advance_step)
     args = module.parse_args(dict(
         optimizer=optimizer, fix_after=fix_after, fixed_dataset=fixed,
-        engdw_fixed=False, steps=5, soap_steps=3,
+        steps=5, soap_steps=3,
         arch="mlp", hidden=3, depth=3, n_pde=7, n_ic=4, n_bc=3,
         aux_frac=0.5, lr=1e-3, warmup_steps=0, cosine_decay=1.0,
-        engdw_line_search=False, engdw_chunk=2, engdw_damping=0.01,
         float64=True, log_every=1, diagnostics_every=0, quiet=True,
         runs_dir=str(tmp_path),
     ))
@@ -208,17 +192,3 @@ def test_delayed_freezing_validates_gnome_aux_fraction(name):
     with pytest.raises(SystemExit):
         module.parse_args(dict(optimizer="gnome", steps=4, fixed_dataset=False,
                                fix_after=2, aux_frac=1.1))
-
-
-@pytest.mark.parametrize("name", ["reaction", "convection"])
-def test_legacy_fixed_flag_overrides_delay(name, tmp_path, monkeypatch):
-    module = importlib.import_module(f"experiments.pinns.{name}_pinn")
-    reference = getattr(module, f"{name}_reference")
-    monkeypatch.setattr(module, f"{name}_reference", lambda c: reference(c, nt=4, nx=5))
-    args = module.parse_args(dict(optimizer="engdw", steps=3, fix_after=2,
-                                 fixed_dataset=False, engdw_fixed=True, float64=True,
-                                 hidden=3, depth=3, n_pde=5, n_ic=3, n_bc=2,
-                                 log_every=0, quiet=True, runs_dir=str(tmp_path)))
-    rows = [json.loads(line) for line in Path(module.train(args)).read_text().splitlines()]
-    assert rows[0]["hyperparameters"]["fixed_from_step"] == 0
-    assert [r["step"] for r in rows if r["type"] == "sampling"] == [0]

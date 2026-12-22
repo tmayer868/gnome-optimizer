@@ -18,7 +18,7 @@ weight is the soft periodic penalty and is used only for embedding='none'.
 """
 
 CONFIG = {
-    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
+    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
     'optimizer': 'gnome',
     # Choices: 'mlp', 'modified'.
     'arch': 'mlp',
@@ -49,7 +49,7 @@ CONFIG = {
     'hidden': 128,
     # Affine-layer count.
     'depth': 8,
-    # Double precision forces CPU. ENGD-W and SOAP+SS-Broyden force it as well.
+    # SOAP + SS-Broyden uses float64. MPS falls back to CPU for float64.
     'float64': False,
     'diagnostics_every': 0,
     'diagnostics_params': None,
@@ -95,14 +95,6 @@ CONFIG = {
             'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'lr': 0.05,
-            'engdw_damping': 1e-06,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_chunk': 32,
-            'engdw_fixed': False,
         },
     },
     # 'periodic' and 'fourier' enforce one spatial period. 'none' adds the BC loss.

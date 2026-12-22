@@ -28,6 +28,7 @@ installed as optional-dependency groups:
 |---|---|---|
 | *(base)* | `uv sync` | the `gnome` optimizer package |
 | `experiments` | `uv sync --extra experiments` | the PINN benchmarks (scipy, matplotlib) |
+| `ssbroyden` | `uv sync --extra experiments --extra ssbroyden` | SOAP + SS-Broyden refinement |
 | `llm` | `uv sync --extra llm` | the WikiText GPT benchmark (datasets, transformers) |
 | `nanogpt` | `uv sync --extra nanogpt` | the Modded-NanoGPT FineWeb benchmark (huggingface-hub) |
 | `vision` | `uv sync --extra vision` | image classification, including CUB-200-2011 (torchvision, Pillow) |
@@ -41,7 +42,8 @@ else CPU.
 Gnome is closure-based. Unlike a normal optimizer, it computes the loss *internally* (it
 needs to build the curvature surrogate from the model outputs), so your closures return the
 model's `(y_hat, y)` — **not** a scalar loss. You pass two: a `main_closure` over the full
-batch, and an `aux_closure` over a small disjoint slice used to estimate curvature.
+batch, and an `aux_closure` over a smaller batch used to estimate curvature.
+The example reuses a subset of the main batch. A separate auxiliary batch also works.
 
 ```python
 import torch
@@ -81,9 +83,11 @@ Rademacher probes scaled by the square root of the Bernoulli output Hessian.
 
 Key arguments:
 
-- `loss` — `"mse"` (regression), `"bce_hutchinson"` (binary cross-entropy with logits and
-  a Rademacher surrogate), `"cce"` (softmax cross-entropy, Fisher surrogate), or
-  `"cce_hutchinson"` (softmax cross-entropy, lower-variance Rademacher surrogate).
+- `loss` — `"mse"` for regression, `"bce_hutchinson"` for binary cross-entropy
+  with logits, `"cce"` or `"cce_hutchinson"` for softmax cross-entropy with
+  Fisher sampling or Rademacher probes, and `"relative_l2"` for smoothed
+  per-sample relative L2 error. The last mode requires finite, nonzero target
+  norms in both closures. Its `relative_l2_smoothing` defaults to `1e-4`.
 - `lr` — Gnome owns no schedule; it is a stock `torch.optim.Optimizer`, so any
   `torch.optim.lr_scheduler` drives it as it would AdamW. On MSE the Gauss-Newton step
   self-anneals as the residual shrinks, so decay is optional there in a way it isn't for
@@ -95,18 +99,14 @@ Key arguments:
 - `use_soap_basis` — defaults to `False`. Set `True` to build and refresh the
   Kronecker basis from the main loss gradient, as in SOAP. The curvature EMA
   still uses the auxiliary surrogate, retaining Gnome's update rule.
-- `trust_radius` — relative L2 update budget:
-  `trust_radius * sqrt(p.square().sum() + initial_sq_norm)`, before multiplying
-  by the learning rate. The squared initialization norm is captured when the
-  parameter first participates in an optimizer step and stored in its checkpoint.
-  Entirely zero tensors use `initial_sq_norm = 1.0`. Pass `None` to disable
-  the trust constraint.
+- `trust_radius` — target RMS limit for each tensor's update before learning-rate
+  scaling and weight decay. For a tensor with `P` entries, the damping solver
+  targets an L2 norm of at most `trust_radius * sqrt(P)`. Pass `None` to skip
+  the solve and use `eps` as the damping value. In either case, Gnome clamps
+  each rotated update coordinate to `[-1, 1]` before rotating back.
 
-The reference norm is calculated once per parameter and reused. Older optimizer
-checkpoints without it acquire the reference on the next step. For zero-initialized
-tensors, the fallback is the expected squared norm of a length-N vector with
-Xavier variance `1/N`, assuming a hypothetical square layer. It adds no
-hyperparameter or layer lookup and does not change the initial parameter values.
+The first time a parameter receives a main gradient, Gnome initializes its
+basis and skips the parameter update and weight decay for that step.
 
 For multi-block losses (e.g. PINNs — a PDE residual plus boundary/initial terms),
 `gnome.stack_residuals([r1, r2, ...])` folds the blocks into a single flat residual vector
@@ -193,9 +193,14 @@ notation and Python expressions are supported. Commands now accept only
 are dictionary keys with underscores. The examples below indicate which
 entries to edit before running.
 
-PINN configs keep experiment settings at the top level and optimizer settings
-under `CONFIG["optimizers"]["gnome"]`, `CONFIG["optimizers"]["soap"]`, etc.
-The top-level `optimizer` selects the block, including its learning-rate schedule.
+Every PINN accepts four values for `CONFIG["optimizer"]` — `gnome`, `soap`,
+`soap+ssbroyden`, and `adamw`. Each has a settings block under
+`CONFIG["optimizers"]`. For `soap+ssbroyden`, install the optional backend
+with `uv sync --extra experiments --extra ssbroyden`. Set `soap_steps` to the
+warm-start length within the total step budget, or zero for pure SS-Broyden.
+See [shared PINN options](docs/pinn_options.md),
+[SS-Broyden setup and SOAP pilots](docs/soap_ssbroyden.md), and the
+[historical Gnome warm-start comparison](docs/gnome_ssbroyden.md).
 
 For the transport ablation in reaction, convection, and Allen–Cahn, set
 `CONFIG["optimizers"]["gnome"]["basis_transport"]` to `"overlap"`
@@ -248,11 +253,6 @@ Here "2D" counts time and one spatial coordinate: `u_t = 0.25 u_xx` on
 `(t, x) ∈ [0, 1]²`, with initial value `sin(πx)` and zero spatial boundary values.
 The exact reference is `exp(-π²t/4) sin(πx)`, as specified in
 [Müller & Zeinhofer, §4.3](https://proceedings.mlr.press/v202/muller23b/muller23b.pdf).
-It supports Gnome, SOAP, AdamW, and ENGD-W with the Burgers training/logging workflow.
-For ENGD-W, select `optimizer='engdw'` and edit `CONFIG['optimizers']['engdw']`
-for damping, momentum, line search, and fixed-batch sampling. It uses float64
-with no weight decay or LR schedule. Start with `n_pde=128, n_ic=32, n_bc=32`
-for its dense sample-space solve.
 The default MLP is `[2, 256, 256, 256, 1]`; sampling counts, schedules, and training
 budget are local defaults rather than a reproduction of the full paper protocol.
 
@@ -266,7 +266,6 @@ Evaluation uses `n_eval=30000` fixed, uniformly random space-time points,
 with a separate `eval_seed=1234`. The same points are reused throughout
 training and across runs, without consuming the training random stream.
 The sample count, seed, and `eval_sampling="fixed_uniform"` are recorded in logs.
-It supports Gnome, SOAP, AdamW, and ENGD-W using the existing heat workflow.
 Architecture, training budgets, and equal PDE/IC/BC loss weights are local
 choices; the K-FAC paper supplies the benchmark problem.
 
@@ -366,79 +365,12 @@ sampled PDE/boundary batch throughout training with any optimizer:
 uv run -m experiments.pinns.poisson_pinn
 ```
 
-Gnome and WoodburyGGN draw fresh auxiliary subsets from that fixed batch each step, uniformly
+Gnome draws fresh auxiliary subsets from that fixed batch each step, uniformly
 without replacement within the PDE points and each boundary edge. `aux_frac`
 sets the subset sizes and must be in `(0,1]` for this mode. PDE/BC loss weights
 are preserved, and curvature probes remain random.
 Validation residual points still resample, and relative L2 uses the analytical
 reference grid. Omitting the flag retains per-step training resampling.
-
-**Poisson with ENGD-W:** the 2D Poisson benchmark accepts the shared exact
-sample-space Gauss–Newton baseline:
-
-```bash
-# Edit experiments/configs/pinns/poisson_pinn.py: optimizer='engdw', n_pde=128, n_bc_per_edge=16, steps=1000
-# In CONFIG["optimizers"]['engdw']: engdw_line_search=True
-uv run -m experiments.pinns.poisson_pinn
-```
-
-ENGD-W automatically uses float64 on CUDA or CPU (MPS falls back to CPU),
-with equal-weight PDE and boundary MSEs. `engdw_damping` defaults to `1e-6`;
-`engdw_momentum` defaults to zero. It uses a fixed `lr` or optional same-batch
-grid line search, without warmup, cosine decay, or weight decay. Points resample
-each step; `fixed_dataset` (or the existing `engdw_fixed`) reuses the training set while validation stays
-independent. Both `arch=mlp` and `arch=fused` are supported. Start with small
-collocation batches: the dense sample Gram has `n_pde + 4*n_bc_per_edge` rows.
-`engdw_chunk` limits differentiation workspace, not that matrix's size.
-
-**Burgers with ENGD-W:** the same solver and options are available for the
-nonlinear Burgers PDE, with equal-weight PDE, initial-condition, and boundary MSEs:
-
-```bash
-# Edit experiments/configs/pinns/burgers_pinn.py: optimizer='engdw', n_pde=128, n_ic=32, n_bc=16, steps=1000
-# In CONFIG["optimizers"]['engdw']: engdw_line_search=True
-uv run --extra experiments -m experiments.pinns.burgers_pinn
-```
-
-This automatically uses float64 on CUDA or CPU (CPU on an MPS machine).
-`engdw_damping=1e-6`, `engdw_momentum=0`, `engdw_chunk=32`, and optional
-`engdw_fixed` match Poisson. `fixed_dataset` works for every Burgers optimizer;
-Gnome samples fresh auxiliary subsets of the fixed PDE/IC/BC blocks. Without
-line search, `lr` is constant; warmup, cosine decay, and weight decay are ignored
-by ENGD-W. The dense solve has `n_pde + n_ic + 2*n_bc` rows because both boundaries
-share one BC loss block. Chunking reduces Jacobian workspace, not the solve size.
-Reference evaluation is unchanged; `no_jaxpi_ref` skips the optional external
-reference download. Final-step evaluation runs even when `log_every=0`.
-
-**Poisson with experimental WoodburyGGN:** `optimizer=woodbury` uses the
-existing Gnome surrogate with a finite EMA history of raw matrix gradients
-and an exact damped Woodbury solve per parameter tensor:
-
-Import it as `from gnome.experimental import WoodburyGGN`. The defaults are
-`beta1=0`, `beta2=0.99`, `damping=1e-3`, and `history_tol=0.01` (459 samples
-per tensor). `max_history` overrides the derived window; `gram_float64`
-promotes inner products and the small solve. `trust_region=1` adaptively
-raises damping above `woodbury_damping` to bound each direction's L2 norm,
-using Gnome's radius `trust_region * sqrt(||W||² + 1)`. Set `trust_region=0`
-for fixed damping. There is no coordinate clipping or weight decay.
-The optimizer holds parameters fixed for the first 100 calls
-while collecting curvature; `woodbury_warmup_steps` changes this duration
-(`0` disables). The separate `warmup_steps` LR ramp advances concurrently.
-See [the API, diagnostics, and validation notes](docs/woodbury_ggn.md)
-before scaling up the initial stability run.
-
-**Reaction with ENGD-W:** `experiments.pinns.reaction_pinn` also accepts
-`optimizer=engdw`, using an exact damped Gauss–Newton solve in sample space:
-
-```bash
-# Edit experiments/configs/pinns/reaction_pinn.py: optimizer='engdw', rho=5.0, steps=1000
-# In CONFIG["optimizers"]['engdw']: engdw_line_search=True, engdw_damping=1e-06, engdw_chunk=128
-uv run -m experiments.pinns.reaction_pinn
-```
-
-This baseline uses float64 and fixed damping, with either a fixed learning rate
-or a same-batch grid line search. See [the comparison protocol](docs/reaction_engdw.md)
-for residual normalization, settings matching the Gnome run, and validation.
 
 **WikiText-103 GPT** (needs the `llm` extra + a GPU; downloads the dataset on first run):
 
@@ -613,11 +545,3 @@ runs/            JSONL run artifacts (git-ignored)
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
-
-All runnable PINN experiments share optimizer choices `adamw`, `soap`, `gnome`,
-`soap+ssbroyden`, and `engdw`; `embedding` choices `periodic`, `fourier`, and
-`none`; plus `fix_after`, `fixed_dataset`, and float64 selection. See
-[shared PINN options](docs/pinn_options.md) and
-[SS-Broyden setup and SOAP pilots](docs/soap_ssbroyden.md).
-The [historical Gnome warm-start comparison](docs/gnome_ssbroyden.md) remains
-available as a record of earlier runs.

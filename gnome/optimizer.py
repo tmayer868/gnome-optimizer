@@ -1,29 +1,21 @@
 """Gnome: Gauss-Newton Optimizer via Matrix Eigen-decomposition.
 
-Gnome is inspired by SOAP_ but makes two changes that turn the SOAP machinery
-into a second-order method:
+Gnome uses the Kronecker eigenbasis from SOAP_ for a diagonal Gauss-Newton step.
 
-1. **GGN eigenbasis.** SOAP builds its Kronecker factors from the loss
-   gradient (an empirical-Fisher proxy). Gnome builds them from a
-   Hutchinson estimate of the Generalized Gauss-Newton matrix — the true
-   GGN, not the empirical Fisher. The eigenbases ``Q_L`` and ``Q_R`` are
-   therefore aligned with curvature directions of the loss surface rather
-   than with the directions of past gradients.
+1. **Curvature estimation.** Gnome uses auxiliary predictions to build a
+   surrogate whose gradient outer product estimates the generalized
+   Gauss-Newton (GGN) matrix. By default, Gnome uses surrogate gradients
+   to build the Kronecker factors. With ``use_soap_basis=True``, it builds
+   them from the main loss gradient. Both modes estimate diagonal curvature
+   from squared surrogate gradients in the rotated basis.
 
-2. **Newton step in the rotated basis, with an l2 trust region.** SOAP runs
-   an Adam update inside the rotated basis (gradient divided by ``sqrt`` of
-   a second-moment EMA). Gnome runs a Newton step instead — the rotated
-   gradient divided by the *un-square-rooted* curvature EMA — which is the
-   diagonal Gauss-Newton update inside the eigenbasis. A pure Newton step
-   has no built-in step-size control, so Gnome damps it with a
-   Levenberg-Marquardt ``lambda`` chosen as the smallest value satisfying
-   ``||m / (v + lambda)||_2 <= trust_radius * sqrt(||p||² + S0)``, where
-   ``S0`` is the tensor's squared norm on its first optimizer step.
-   Because ``Q_L`` and ``Q_R`` are
-   orthonormal the l2 norm survives the rotation back, so the bound holds
-   in parameter space too. It is a trust region, not a band-aid: when
-   curvature is well-conditioned it never binds, but it prevents blow-ups
-   from small denominators while the eigenbasis is still warming up.
+2. **Damped update.** For a tensor with ``P`` entries, Gnome chooses a
+   Levenberg-Marquardt damping value ``lambda >= eps`` to target
+   ``||m / (v + lambda)||_2 <= trust_radius * sqrt(P)``. Here ``m`` and ``v``
+   are the bias-corrected gradient and curvature averages in the rotated
+   basis. Gnome clamps each rotated update coordinate to ``[-1, 1]``,
+   rotates back, takes the learning-rate-scaled step, then applies
+   decoupled weight decay.
 
 Gnome supports five explicit loss types — chosen via the ``loss`` constructor
 arg — so that the curvature scaling is unambiguous and reduction-independent:
@@ -44,24 +36,22 @@ arg — so that the curvature scaling is unambiguous and reduction-independent:
     Drawing ``R ~ Rademacher`` per (sample, class) and forming
     ``v = sqrt(p) ⊙ R - (sqrt(p)·R) · p`` gives ``E[v v^T] = H`` exactly,
     so ``S = <y_hat, detach(v)>.sum() / sqrt(K)`` estimates the same GGN
-    as ``cce`` without a discrete label draw. Lower per-step variance at
-    the same aux batch size ``K``.
+    as ``cce`` without a discrete label draw.
   * ``loss='bce_hutchinson'`` — binary cross-entropy with logits and a
     Rademacher Hutchinson factorization of its diagonal output Hessian.
     With ``p = sigmoid(logits)``, the detached probe is
     ``sqrt(p * (1 - p)) * R`` and the main loss is summed over output
     coordinates then averaged over the batch.
-
   * ``loss='relative_l2'`` — per-sample relative L2 smoothed at the
     dimensionless ``relative_l2_smoothing`` threshold. The dense output Hessian
     has an analytic square root applied to independent probes in linear time.
-    Auxiliary targets are required and must have finite, nonzero norms.
+    Main and auxiliary targets must have finite, nonzero per-sample norms.
 
 Because the optimizer owns both the loss and the surrogate, your two
 closures just return ``(y_hat, y)`` for the main batch and the aux batch
 respectively — no need to pick a reduction or write a per-loss helper.
-The two batches should be disjoint (typically a random split of one
-mini-batch into a B-K main slice and a K aux slice):
+The optimizer does not enforce disjoint batches. For example, split a
+mini-batch into a main slice and a separate K-sample auxiliary slice::
 
     opt = Gnome(model.parameters(), lr=1e-3, loss='mse')
 
@@ -244,13 +234,11 @@ def _eigh_safe(M: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
 class Gnome(Optimizer):
     """Gnome: Gauss-Newton Optimizer via Matrix Eigen-decomposition.
 
-    SOAP-style preconditioning with two key changes: the Kronecker factors
-    are built from a Hutchinson estimate of the **Generalized Gauss-Newton**
-    matrix (not the loss-gradient outer products SOAP uses), and the update
-    inside the rotated basis is a **Newton step** — rotated gradient divided
-    by the curvature EMA, no ``sqrt`` — bounded by an **l2 trust region**
-    rather than tuned by an Adam-style epsilon. See the module docstring for
-    the full design.
+    Gnome estimates diagonal curvature in a SOAP-style Kronecker eigenbasis.
+    The first step for each parameter builds its basis without updating the
+    parameter. Later steps divide the bias-corrected gradient average by the
+    damped curvature average, then clamp each rotated coordinate to
+    ``[-1, 1]`` before rotating back.
 
     Args:
         params: Iterable of parameters or parameter groups.
@@ -260,20 +248,15 @@ class Gnome(Optimizer):
             the rotated basis.
         shampoo_beta: EMA decay for the Kronecker factors L and R. If
             negative, ``betas[1]`` is used.
-        eps: Second-order damping added to the curvature denominator. Unlike
-            Adam's epsilon, this is not a numerical-safety term: it controls
-            how aggressively curvature is used. Larger values pull the update
-            toward gradient descent; smaller values toward a pure Newton step.
-        weight_decay: Decoupled weight decay coefficient.
-        norm_free: Normalize each squared-surrogate contribution to unit norm
-            before it enters the curvature EMA, so ``betas[1]`` controls
-            recency rather than being overridden by a decaying ``||g_s||``.
-            Off by default: it also removes the residual-driven self-annealing
-            that lets Gnome hold a fixed lr on MSE. Turn it on for
-            fast-learning objectives (classification), where the loss moves a
-            long way inside one EMA window and there is no annealing to lose.
-            Note it rescales ``v_hat``, so ``lr`` generally needs retuning
-            when toggled.
+        eps: Minimum damping added to the bias-corrected curvature.
+            With the trust region disabled, this is the full damping value.
+        weight_decay: Decoupled weight decay coefficient. After the update,
+            the parameter is multiplied by ``1 - lr * weight_decay`` when
+            weight decay is positive.
+        norm_free: If True, sum the squared rotated surrogate gradients
+            across partitions and divide by the L2 norm of that sum
+            (floored at ``1e-30``) before updating each tensor's curvature
+            EMA. This changes the curvature scale. Default False.
         precondition_frequency: Steps between eigenbasis refreshes.
         use_soap_basis: If True, initialize and update the Kronecker basis
             factors from the main loss gradient instead of the surrogate.
@@ -288,23 +271,14 @@ class Gnome(Optimizer):
             of use_soap_basis; saved per parameter group in checkpoints.
         max_precond_dim: Modes larger than this are skipped (no Kronecker
             factor maintained along that dimension).
-        trust_radius: l2 trust region on the update in the rotated basis.
-            ``lambda`` is set to the smallest value (floored at ``eps``) for
-            which ``||m / (v + lambda)||_2 <= trust_radius * sqrt(||p||² + S0)``.
-            ``S0`` is the squared parameter norm captured on its first step
-            and saved in ordinary optimizer state. An entirely zero tensor
-            uses ``S0 = 1``, the expected squared norm of a length-N vector
-            with Xavier variance ``1/N`` under a hypothetical square layer.
-            Larger = weaker bound = longer steps; ``None`` disables the solve
-            and falls back to plain ``m / (v + eps)`` damping.
-
-            Because the bound is on the l2 norm and the ``Q`` matrices are
-            orthonormal, it transfers exactly to the parameter basis. A
-            uniform ``lambda`` also shrinks the step along the
-            Newton-to-gradient-descent continuum without distorting its
-            direction, unlike a per-coordinate clamp, and no single
-            coordinate with a spuriously small ``v_i`` can set the damping
-            for a whole tensor.
+        trust_radius: Target upper bound on the RMS update per tensor,
+            before learning-rate scaling and weight decay. For a tensor
+            with ``P = p.numel()`` entries, the damping solver targets
+            ``||m / (v + lambda)||_2 <= trust_radius * sqrt(P)``.
+            The budget depends only on tensor size. The coordinate clamp
+            can only reduce the norm, and the orthonormal rotation preserves
+            it. Pass ``None`` to use ``lambda = eps`` and skip the solve.
+            The coordinate clamp still applies.
         max_grad_norm: If not None, clip the global L2 norm of the main
             gradient (across all parameters, à la
             ``torch.nn.utils.clip_grad_norm_``) to this value each step before
@@ -406,9 +380,7 @@ class Gnome(Optimizer):
         self._relative_l2_smoothing = relative_l2_smoothing
         # Global (all-parameter) main-gradient norm clip; None disables it.
         self._max_grad_norm = max_grad_norm
-        # Optimizer-level (not per-group): normalize each squared-surrogate
-        # contribution to unit norm before it enters the curvature EMA. See
-        # _param_step for why, and why it is off by default.
+        # Normalize each tensor's aggregate curvature contribution once per step.
         self._norm_free = norm_free
         # Global step counter: one increment per step() call, regardless of how
         # many micro-batch closures it was given. Distinct from the per-tensor
@@ -949,14 +921,18 @@ class Gnome(Optimizer):
         normalization_size: Optional[int] = None,
         target: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        """Return a scalar S whose gradient w.r.t. parameters is an unbiased
-        Hutchinson-style factor of the GGN.
+        """Return a scalar surrogate whose gradient outer product estimates the GGN.
 
-        All branches divide their summed surrogate by ``sqrt(K)`` so that
-        ``E[(dS/dθ)²] = (1/K) · sum_aux L''·J²`` is an unbiased estimator
-        of ``E_data[L''·J²]``, independent of ``K``. For a partition, pass
-        the full auxiliary batch size as ``normalization_size`` to retain
-        the global normalization while selecting only that partition's rows.
+        The expected outer product is ``sum_i J_i^T H_i J_i / K`` over the
+        selected rows, where ``H_i`` is the loss Hessian in output space.
+        Each surrogate is divided by ``sqrt(K)``. For a partition, pass the
+        full auxiliary batch size as ``normalization_size`` so the partition
+        contributions sum to the full estimate in expectation.
+
+        Relative L2: use the auxiliary targets to normalize each residual.
+        Apply the smoothed loss's Hessian square root to a Rademacher probe
+        without forming the dense matrix, then take the inner product of
+        the detached result with the prediction.
 
         MSE: the intrinsic output Hessian is ``L'' = 2`` per element, so
         ``S = (sqrt(2) · eps · y_hat[aux_idx]).sum() / sqrt(K)`` with
@@ -964,18 +940,17 @@ class Gnome(Optimizer):
 
         CCE: Fisher sampling — draw ``y_tilde ~ Categorical(softmax(y_hat))``
         per aux sample and use ``F.cross_entropy(y_hat[aux_idx], y_tilde,
-        reduction='sum') / sqrt(K)``. ``(softmax(z) - onehot(y_tilde))`` is
-        an unbiased ``sqrt(H_L)·eps`` factor for the non-diagonal softmax
-        Hessian.
+        reduction='sum') / sqrt(K)``. The sampled logit gradient
+        ``softmax(z) - onehot(y_tilde)`` has mean zero and covariance
+        equal to the softmax cross-entropy Hessian.
 
         CCE-Hutchinson: Rademacher-based factorization of the softmax
         Hessian ``H = diag(p) - p p^T``. Writing ``H = A A^T`` with
         ``A = diag(sqrt(p)) (I - sqrt(p) sqrt(p)^T)`` and drawing Rademacher
         ``R`` per (sample, class), the vector
         ``v = sqrt(p) ⊙ R - (sqrt(p)·R) · p`` satisfies ``E[v v^T] = H``,
-        and ``S = <logits, detach(v)>.sum() / sqrt(K)`` gives the same GGN
-        estimator as the Fisher-sampling branch without drawing a discrete
-        label. Lower per-step variance for the same K.
+        and ``S = <logits, detach(v)>.sum() / sqrt(K)`` estimates the same
+        GGN as the Fisher-sampling branch without drawing a discrete label.
 
         BCE-Hutchinson: for logits ``z`` and ``p = sigmoid(z)``, the output
         Hessian is diagonal with entries ``p(1-p)``. Drawing per-element
@@ -1037,29 +1012,19 @@ class Gnome(Optimizer):
     # ------------------------------------------------------------------
     @staticmethod
     def _lm_lambda(m, v, T, eps, lam_prev=None, iters=3):
-        """Smallest lambda >= eps with ``|| m / (v + lambda) ||_2 <= T``.
+        """Approximate the smallest lambda >= eps with ``||m / (v + lambda)||_2 <= T``.
 
-        The l2 trust-region solve. ``T`` is ``trust_radius * sqrt(||p||² + S0)``
-        (see ``trust_radius`` for the initialization reference); the caller is
-        ``_param_step``, which runs this once per parameter tensor in the
-        rotated basis.
+        For each parameter tensor, ``_param_step`` passes the L2 budget
+        ``T = trust_radius * sqrt(p.numel())`` for the rotated update.
+        If the update at ``eps`` fits, the target damping is ``eps``.
+        Otherwise the target solves ``phi(lambda) = T``, where
+        ``phi(lambda) = ||m / (v + lambda)||_2``.
 
-        ``phi(lambda) = || m / (v + lambda) ||_2`` is strictly decreasing, so
-        the root is unique when ``phi(eps) > T``; otherwise the constraint is
-        slack and the bracket floor keeps ``lambda = eps`` (an undamped
-        Newton step). Newton is run on Hebden's reciprocal form
-        ``1/T - 1/phi``, which is nearly linear in lambda and often converges
-        in 2-3 iterations, warm-started from the previous step's lambda inside
-        an analytic bracket derived from ``min(v)`` and ``max(v)``. All ops
-        stay on device -- no ``.item()``, no convergence check, no sync.
-
-        Aggregating over all P coordinates is what keeps ``lambda(T)``
-        smooth: by the implicit function theorem there are no argmax kinks,
-        and no single coordinate with a spuriously small ``v_i`` can set the
-        damping for a whole tensor. (An l-infinity bound would give a closed
-        form instead of this solve, but has exactly that outlier
-        sensitivity; ``l_p`` for large p is the middle ground, and is this
-        solver with the exponent changed.)
+        Run a fixed number of Newton iterations (three by default) on
+        ``1/T - 1/phi``. Clamp each iterate to the analytic bracket from
+        ``min(v)`` and ``max(v)``. Start at the previous damping value
+        clipped to this bracket, or at its lower end on the first solve.
+        There is no convergence check or final projection onto the ball.
 
         Compute ``slope = -phi'/phi`` from normalized update components.
         Forming ``sum(m² / (v + lambda)³)`` first can overflow in FP32 for
@@ -1121,9 +1086,9 @@ class Gnome(Optimizer):
             aux_closure: Forward pass on the auxiliary batch. Returns
                 ``(y_hat, y)`` — same shape contract as ``main_closure``,
                 but typically on a smaller, disjoint slice of samples.
-                Used to compute the Hutchinson surrogate gradient. Relative
-                L2 requires the actual auxiliary targets (finite, nonzero
-                per-sample norms); other modes do not use auxiliary targets.
+                Required whenever the optimizer has trainable parameters.
+                Relative L2 requires auxiliary targets with finite, nonzero
+                per-sample norms. Other modes ignore the auxiliary targets.
                 Runs once per logical step even when the main batch is accumulated.
             surrogate_partition_sizes: Optional positive integer sizes of
                 contiguous partitions along the auxiliary output's batch axis.
@@ -1139,7 +1104,11 @@ class Gnome(Optimizer):
         Main and auxiliary closures run independent forward passes. Multiple
         surrogate partitions share one batched backward, which releases the
         auxiliary graph. Partition gradients are held until the parameter
-        updates; more partitions cost more backward work and memory.
+        updates. More partitions cost more backward work and memory.
+
+        Parameters without a main gradient are skipped. The first time a
+        parameter receives a main gradient, Gnome initializes its basis and
+        skips both the update and weight decay for that parameter.
 
         Returns:
             The scalar main loss (detached) for logging. When multiple
@@ -1423,11 +1392,8 @@ class Gnome(Optimizer):
         )
 
         update_rot = torch.sign(grad_hat) * damping
-        # Zero-initialized projections can block gradients upstream. Keep a
-        # zero update at zero instead of dividing by zero during normalization.
-        # Rotate back into the parameter basis. Orthonormal Q means the l2
-        # norm — and hence the trust-region bound — carries over exactly, so
-        # subsequent coordinate clipping can only reduce that norm.
+        # Clamping in the rotated basis can only reduce the L2 norm.
+        # The orthonormal rotation back preserves the resulting norm.
         update = self._project_back(
             update_rot, state,
             merge_dims=group["merge_dims"],

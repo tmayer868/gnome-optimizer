@@ -4,7 +4,7 @@ None keeps an existing automatic/default-dependent setting where supported.
 """
 
 CONFIG = {
-    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
+    # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
     # Select the optimizer here; keep the names of the settings blocks below.
     'optimizer': 'soap+ssbroyden',
     'seed': 0,
@@ -29,7 +29,7 @@ CONFIG = {
     'depth': 11,
     # float64 is likely needed to approach the paper's 5.8e-7: second-order autodiff on a
     # 0.008-thick front hits a ~1e-5 floor in float32. MPS has no float64 and falls back to CPU.
-    # Choices: 'float32', 'float64'. ENGD-W and SOAP + SS-Broyden always use float64.
+    # Choices: 'float32', 'float64'. SOAP + SS-Broyden always uses float64.
     'dtype': 'float64',
     # Time slices in the fixed eval grid.
     'n_eval_t': 51,
@@ -86,14 +86,6 @@ CONFIG = {
             'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
-        },
-        'engdw': {
-            'engdw_damping': 1e-09,
-            'engdw_momentum': 0.0,
-            'engdw_line_search': True,
-            'engdw_chunk': 32,
-            'engdw_fixed': True,
-            'lr': 0.05,
         },
     },
     # Input features: 'none', 'periodic', or 'fourier'.

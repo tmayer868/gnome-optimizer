@@ -156,8 +156,6 @@ class ConfigParser(argparse.ArgumentParser):
             for name, value in block.items():
                 result.setdefault(name, value)
         result.update(checked[result["optimizer"]])
-        if "engdw_fixed" in result and result["optimizer"] != "engdw":
-            result["engdw_fixed"] = False
         return result
 
     def validate_fields(self, values, fields, context="CONFIG"):

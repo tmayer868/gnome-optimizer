@@ -134,19 +134,6 @@ def test_training_smoke(tmp_path, monkeypatch, optimizer):
     assert math.isfinite(records[-1]["final_rel_l2"])
 
 
-def test_engdw_training_smoke(tmp_path, monkeypatch):
-    monkeypatch.setattr(fp, "pick_device", lambda: torch.device("cpu"))
-    args = fp.parse_args(dict(
-        optimizer="engdw", hidden=3, depth=2, steps=1,
-        n_pde=3, n_ic=2, n_eval=8, log_every=0,
-        engdw_chunk=2, engdw_line_search=False, engdw_damping=1e-3,
-        quiet=True, runs_dir=str(tmp_path),
-    ))
-    records = [json.loads(line) for line in Path(fp.train(args)).read_text().splitlines()]
-    assert records[0]["hyperparameters"]["dtype"] == "float64"
-    assert records[-1]["completed"] and math.isfinite(records[-1]["final_rel_l2"])
-
-
 @pytest.mark.parametrize("overrides", [
     {"n_pde": 0}, {"n_ic": 0}, {"steps": 0}, {"depth": 1}, {"n_eval": 0},
     {"aux_frac": 0}, {"cosine_decay": 1.1},

@@ -1,4 +1,4 @@
-"""2D Helmholtz PINN: AdamW vs SOAP vs Gnome.
+"""2D Helmholtz PINN: AdamW, SOAP, Gnome, and SOAP + SS-Broyden.
 
 PDE:  u_xx + u_yy + k²·u - q(x, y) = 0,    (x, y) ∈ [-1, 1]²
       q(x, y) = (k² - (a₁π)² - (a₂π)²)·sin(a₁πx)·sin(a₂πy)
@@ -378,7 +378,7 @@ def train(args: argparse.Namespace) -> str:
     hybrid = args.optimizer == "soap+ssbroyden"
     torch.manual_seed(args.seed)
     device = pick_device()
-    dtype = torch.float64 if hybrid or args.optimizer == "engdw" else getattr(torch, args.dtype)
+    dtype = torch.float64 if hybrid else getattr(torch, args.dtype)
     if device.type == "mps" and dtype is torch.float64:
         device = torch.device("cpu")            # MPS has no float64
         if not args.quiet:
@@ -399,9 +399,8 @@ def train(args: argparse.Namespace) -> str:
     model = PINN(hidden=args.hidden, depth=args.depth, modes=args.modes,
                  embedding=args.embedding, embed_dim=args.embed_dim, embed_scale=args.embed_scale).to(device=device, dtype=dtype)
     residual_fn = lambda model, batch: residuals(model, batch, args.a1, args.a2, args.k, bc_weight)
-    if args.optimizer in ("soap+ssbroyden", "engdw"):
-        opt, opt_cfg, scheduler = pinn.build_extra_optimizer(
-            model, args, residual_fn, precondition_frequency=10)
+    if args.optimizer == "soap+ssbroyden":
+        opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args, precondition_frequency=10)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
             args.optimizer, model.parameters(), args.lr, args.weight_decay,
@@ -519,8 +518,6 @@ def train(args: argparse.Namespace) -> str:
                 return r, torch.zeros_like(r)
 
             loss = opt.step(main_closure, aux_closure)
-        elif args.optimizer == "engdw":
-            loss = opt.step(main_batch)
         elif quasi_newton:
             loss = pinn.refinement_step(opt, model, main_batch, residual_fn)
         else:

@@ -1,4 +1,4 @@
-"""Burgers PINN: AdamW vs SOAP vs Gnome vs ENGD-W.
+"""Burgers PINN: AdamW, SOAP, Gnome, and SOAP + SS-Broyden.
 
 PDE:  u_t + u·u_x - ν·u_xx = 0,    x ∈ [-1, 1],  t ∈ [0, 1]
 IC:   u(0, x) = -sin(π x)
@@ -18,10 +18,6 @@ linear-warmup + cosine-decay schedule
 (``--cosine-decay`` sets the final-lr fraction; 1.0 gives warmup then constant,
 which suits Gnome on MSE since its step self-anneals as the residual shrinks).
 
-ENGD-W uses the shared exact damped sample-space solve in float64 on CPU/CUDA,
-without weight decay or a schedule. Optional same-batch line search overrides
---lr. --fixed-dataset reuses training points; evaluation uses fresh points.
-
 Usage:
 
     # Edit experiments/configs/pinns/burgers_pinn.py: optimizer='gnome', seed=0
@@ -31,9 +27,6 @@ Usage:
     # Edit experiments/configs/pinns/burgers_pinn.py: optimizer='soap', seed=0
     uv run -m experiments.pinns.burgers_pinn
     # Edit experiments/configs/pinns/burgers_pinn.py: optimizer='adamw', seed=0
-    uv run -m experiments.pinns.burgers_pinn
-    # Edit experiments/configs/pinns/burgers_pinn.py: optimizer='engdw', n_pde=128, n_ic=32, n_bc=16, steps=1000
-    # In CONFIG["optimizers"]['engdw']: engdw_line_search=True
     uv run -m experiments.pinns.burgers_pinn
 """
 
@@ -48,10 +41,9 @@ import urllib.request
 import torch
 import torch.autograd as autograd
 import torch.nn as nn
-from torch.func import functional_call, jacrev, vmap
 
 from gnome import Gnome, JsonlDiagnostics, stack_residuals
-from experiments.baselines import ENGDW, SOAP
+from experiments.baselines import SOAP
 from experiments.common import (
     DIVERGED_EXIT,
     diverged,
@@ -158,51 +150,6 @@ def sample_aux_from_batch(batch, n_pde, n_ic, n_bc):
     ic_idx = torch.randperm(len(x_ic), device=x_ic.device)[:n_ic]
     bc_idx = torch.randperm(len(t_bc), device=t_bc.device)[:n_bc]
     return t[pde_idx], x[pde_idx], x_ic[ic_idx], t_bc[bc_idx]
-
-
-def make_engdw_functions(model: nn.Module, chunk_size: int = 32):
-    """Functional PDE/IC/BC residuals and their per-point parameter Jacobian.
-
-    Each block is divided by sqrt(N_block), so ||r||² is the same sum of
-    three MSEs as stacked_residuals. BC is one block with 2 * n_bc rows.
-    Input derivatives remain differentiable with respect to model parameters,
-    including both factors of the nonlinear u * u_x term.
-    """
-    def u_single(params, tx):
-        return functional_call(model, params, (tx[:1].reshape(1, 1), tx[1:].reshape(1, 1))).squeeze()
-
-    gradient = jacrev(u_single, argnums=1)
-    hessian = jacrev(gradient, argnums=1)
-
-    def pde_single(params, tx):
-        du = gradient(params, tx)
-        return du[0] + u_single(params, tx) * du[1] - NU * hessian(params, tx)[1, 1]
-
-    def ic_single(params, tx):
-        return u_single(params, tx) + torch.sin(math.pi * tx[1])
-
-    def points(batch):
-        t, x, x_ic, t_bc = batch
-        return (torch.cat((t, x), 1),
-                torch.cat((torch.zeros_like(x_ic), x_ic), 1),
-                torch.cat((torch.cat((t_bc, torch.full_like(t_bc, X_MIN)), 1),
-                           torch.cat((t_bc, torch.full_like(t_bc, X_MAX)), 1))))
-
-    functions = (pde_single, ic_single, u_single)
-
-    def residual(params, batch):
-        blocks = [vmap(fn, in_dims=(None, 0), chunk_size=chunk_size)(params, pts)
-                  / math.sqrt(len(pts)) for fn, pts in zip(functions, points(batch))]
-        return torch.cat(blocks).unsqueeze(1)
-
-    def jacobian(params, batch):
-        blocks = []
-        for fn, pts in zip(functions, points(batch)):
-            j = vmap(jacrev(fn), in_dims=(None, 0), chunk_size=chunk_size)(params, pts)
-            blocks.append({k: v / math.sqrt(len(pts)) for k, v in j.items()})
-        return {k: torch.cat([block[k] for block in blocks]) for k in params}
-
-    return residual, jacobian
 
 
 def term_losses(model: nn.Module, batch) -> dict[str, float]:
@@ -474,32 +421,21 @@ def parse_args(argv=None) -> argparse.Namespace:
     for name in ("steps", "n_pde", "n_ic", "n_bc", "hidden", "depth"):
         if getattr(args, name) <= 0:
             p.error(f"--{name.replace('_', '-')} must be positive")
-    if args.engdw_fixed and args.optimizer != "engdw":
-        p.error("--engdw-fixed requires --optimizer engdw")
     if args.diagnostics_every > 0 and args.optimizer != "gnome":
         p.error("--diagnostics-every is Gnome-only")
-    if args.optimizer == "gnome" and (args.fixed_dataset or args.engdw_fixed):
+    if args.optimizer == "gnome" and args.fixed_dataset:
         if not 0 < args.aux_frac <= 1:
             p.error("--aux-frac must be in (0,1] for fixed-dataset Gnome")
-    if args.optimizer == "engdw":
-        if not math.isfinite(args.engdw_damping) or args.engdw_damping <= 0:
-            p.error("--engdw-damping must be finite and positive")
-        if not 0 <= args.engdw_momentum < 1:
-            p.error("--engdw-momentum must be finite and in [0,1)")
-        if args.engdw_chunk < 1:
-            p.error("--engdw-chunk must be positive")
-        if not math.isfinite(args.lr) or args.lr < 0:
-            p.error("--lr must be finite and nonnegative")
     return args
 
 
 @pinn.preserve_default_dtype
 def train(args: argparse.Namespace) -> str:
     hybrid = args.optimizer == "soap+ssbroyden"
-    fixed_dataset = args.fixed_dataset or args.engdw_fixed
+    fixed_dataset = args.fixed_dataset
     torch.manual_seed(args.seed)
     device = pick_device()
-    dtype = torch.float64 if args.float64 or hybrid or args.optimizer == "engdw" else torch.float32
+    dtype = torch.float64 if args.float64 or hybrid else torch.float32
     if dtype == torch.float64 and device.type == "mps":
         device = torch.device("cpu")
         if not args.quiet:
@@ -509,19 +445,7 @@ def train(args: argparse.Namespace) -> str:
         embed_dim=args.embed_dim, embed_scale=args.embed_scale,
     )
     model = PINN(hidden=args.hidden, depth=args.depth, embedding=embedding).to(device=device, dtype=dtype)
-    if args.optimizer == "engdw":
-        residual, jacobian = make_engdw_functions(model, args.engdw_chunk)
-        opt = ENGDW(model, residual, jacobian_fn=jacobian, lr=args.lr,
-                    damping=args.engdw_damping, momentum=args.engdw_momentum,
-                    line_search=args.engdw_line_search, chunk_size=args.engdw_chunk)
-        opt_cfg = dict(lr=args.lr, damping=args.engdw_damping, momentum=args.engdw_momentum,
-                       line_search=args.engdw_line_search,
-                       ls_grid=opt.ls_grid if args.engdw_line_search else None,
-                       chunk_size=args.engdw_chunk, schedule="none", weight_decay=0.0,
-                       energy="0.5 * sum(block MSEs)", residual_scaling="1/sqrt(N_block)",
-                       jacobian="vmap(jacrev(single_residual))")
-        scheduler = None
-    elif hybrid:
+    if hybrid:
         opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args)
     else:
         opt, opt_cfg, scheduler = build_optimizer(
@@ -652,8 +576,6 @@ def train(args: argparse.Namespace) -> str:
                 return r, torch.zeros_like(r)
 
             loss = opt.step(main_closure, aux_closure)
-        elif args.optimizer == "engdw":
-            loss = opt.step(main_batch)
         elif quasi_newton:
             loss = pinn.refinement_step(opt, model, main_batch, stacked_residuals)
         else:
