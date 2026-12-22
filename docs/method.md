@@ -35,7 +35,7 @@ where $J_\theta = \partial \hat y / \partial \theta$ is the model Jacobian and $
 
 The factor refresh schedule, initial eigendecomposition, subsequent subspace iteration with QR, and dimension-merging machinery follow SOAP. The diagonal EMA is transported across basis changes using squared overlaps, as described in (c) and §6.3.
 
-**(b) Newton step inside the rotated basis, with an l2 trust region.**
+**(b) Newton step in the rotated basis with an RMS trust region.**
 
 SOAP's rotated-basis update is $\tilde m / (\sqrt{\tilde v} + \varepsilon)$. Gnome's is
 
@@ -45,37 +45,25 @@ $$
 
 with the un-square-rooted denominator. This is the diagonal Gauss-Newton update inside the eigenbasis: $\hat v$ is the second-moment EMA of the rotated surrogate gradient, which in expectation is the diagonal of the GGN in the eigenbasis, so dividing the rotated loss gradient by $\hat v$ is the per-coordinate Newton step.
 
-A pure Newton step has no built-in step-size control. Gnome imposes an **l2 trust region** on the update in the rotated basis:
+**Per-tensor RMS trust region.** Gnome uses the same rule for every loss. Let $P$ be the number of scalar entries in the current parameter tensor, including zeros, and let $c$ be `trust_radius`. The trust radius is $T=c\sqrt{P}$, so the constraint is equivalent to a bound on the root mean square (RMS) of the update before learning-rate scaling.
 
 $$
-\| \Delta\tilde\theta \|_2 \;\le\; T, \qquad
-T =
-\begin{cases}
-c\sqrt{N}, & \text{CCE}, \\
-c\sqrt{\|W\|_2^2 + 1}, & \text{MSE}.
-\end{cases}
+\|\Delta\tilde\theta\|_2 \le T = c\sqrt{P}
+\quad\Longleftrightarrow\quad
+\sqrt{\frac{1}{P}\sum_{i=1}^{P}(\Delta\tilde\theta_i)^2} \le c.
 $$
 
-Here $c$ is `trust_radius`, $W$ is the current parameter tensor, and $N = \operatorname{numel}(W)$ is its number of scalar parameters. The norm $\|W\|_2$ is the Euclidean norm of the flattened tensor (the Frobenius norm for a matrix). Both CCE surrogate variants, `cce` and `cce_hutchinson`, use the CCE budget. The smallest $\lambda \ge \varepsilon$ that satisfies this constraint is found by solving the secular equation
+For an $m\times n$ matrix, $P=mn$. The same $c$ gives every tensor the same RMS budget, independent of initialization and current parameter values.
+
+**Choosing the damping.** Gnome seeks the smallest $\lambda\ge\varepsilon$ that satisfies the constraint. If the step at $\lambda=\varepsilon$ fits, Gnome uses that value. Otherwise it solves the secular equation
 
 $$
-\phi(\lambda) \;=\; \left\| \frac{\hat m}{\hat v + \lambda} \right\|_2 \;=\; T,
+\phi(\lambda) \;=\; \left\| \frac{\hat m}{\hat v + \lambda} \right\|_2 \;=\; T
 $$
 
-via Hebden's reciprocal Newton method. Convergence takes 2 to 3 iterations, warm-started from the previous step's $\lambda$, with an analytic bracket derived from $\min(\hat v)$ and $\max(\hat v)$. All computation stays on-device with no Python scalar syncs.
+using Hebden's reciprocal Newton method. The implementation runs three iterations on-device, warm-started from the previous step's damping when available, with an analytic bracket derived from $\min(\hat v)$ and $\max(\hat v)$. As $\lambda$ grows large relative to $\hat v_i$, the corresponding update approaches $\hat m_i/\lambda$.
 
-**Why l2 rather than per-coordinate clipping.** The rotation matrices $Q$ are orthonormal (eigenvectors of real symmetric Kronecker factors), so the L2 norm is preserved: $\|\Delta\tilde\theta\|_2 = \|\Delta\theta\|_2$. The trust region is therefore meaningful in both spaces. An l2 bound has two advantages over per-coordinate clipping:
-
-1. **It preserves the update direction.** Uniform damping shrinks the step along the Newton-to-gradient-descent continuum without distorting which coordinates move relative to each other. Per-coordinate clipping projects onto an l-infinity ball, which can scramble the relative ordering of updates.
-2. **No single coordinate dominates.** The l2 norm aggregates all $P$ coordinates, so an outlier with spuriously small $\hat v_i$ cannot single-handedly set the damping for the entire tensor.
-
-**Loss-dependent scale.** For CCE, $T=c\sqrt{N}$ gives a constant RMS update budget $T/\sqrt{N}=c$, independent of the parameter magnitudes. For MSE, $T=c\sqrt{\|W\|_2^2+1}$ grows with the current parameter norm and has a nonzero floor of $c$ at $W=0$. Its RMS form is $T/\sqrt{N}=c\sqrt{\operatorname{mean}(W^2)+1/N}$.
-
-These budgets depend on the tensor's size or current norm; neither requires an initialization-norm reference.
-
-The existing coordinate clamp to `[-1, 1]` after projection remains in place; it can only reduce the update norm. The trust budget applies before learning-rate scaling and excludes decoupled weight decay.
-
-**Behavior at the extremes.** When curvature is well-estimated and the unconstrained Newton step already satisfies $\|\hat m / \hat v\|_2 \le T$, the constraint is slack: $\lambda = \varepsilon$ and the update is a pure diagonally-preconditioned Newton step. When curvature is unreliable (small $\hat v_i$, e.g. early in training while the eigenbasis is still warming up), $\lambda$ grows and the update degrades smoothly toward $\hat m / \lambda$, which is bounded gradient descent in the rotated basis. The trust region is a safeguard, not the primary step-size control; at sensible learning rates and $c \sim 1$ it rarely binds on well-conditioned steps.
+**Applying the update.** Gnome clamps each rotated coordinate to `[-1, 1]` before rotating back. The clamp can only reduce the update norm, and the orthonormal basis change preserves it. With learning rate $\eta$, the trust region therefore targets an RMS parameter change of at most $\eta c$, excluding decoupled weight decay. Setting `trust_radius=None` skips the trust-region solve and uses $\lambda=\varepsilon$.
 
 The dimensional argument for the un-square-rooted denominator: if we model the rotated gradient as $\tilde g \sim \mathcal{N}(0, \tilde H)$ with $\tilde H$ the rotated GGN, then $\mathbb{E}[\tilde g^2] = \tilde H$. The Newton-rescaled coordinate has units $[\text{grad}] / [\text{curvature}]$, i.e. $\tilde g / \tilde H$. Adam's $\sqrt{\tilde v}$ has the wrong units ($\sqrt{[\text{curvature}]}$); it is a heuristic for the gradient *norm*, not the curvature. Gnome's $\hat v$ has the right units.
 
@@ -373,9 +361,9 @@ For each minibatch, with `main_closure` returning $(\hat y, y)$ on the $B-K$ mai
    - On subsequent calls, project $g_{\text{main}}$ and $g_s$ into the current rotated basis: $\tilde g = Q_L^\top g\, Q_R$.
    - Update the first-moment EMA from $\tilde g_{\text{main}}$ (`beta1`) and the second-moment EMA from $\tilde g_s^{\,2}$ (`beta2`).
    - Apply bias correction to obtain $\hat m$ and $\hat v$.
-   - Solve for the trust-region damping $\lambda$: the smallest value $\ge \varepsilon$ such that $\|\hat m / (\hat v + \lambda)\|_2 \le T$, using $T=c\sqrt{N}$ for CCE and $T=c\sqrt{\|W\|_2^2+1}$ for MSE. Here $c$ is `trust_radius`, $N$ is the parameter tensor's element count, and $W$ is its current value, as in §2. Solved via Hebden's reciprocal Newton method (2 to 3 iterations), warm-started from the previous step's $\lambda$, with an analytic bracket from $\min(\hat v)$ and $\max(\hat v)$.
-   - Compute the damped Newton step: $\Delta \tilde\theta = \hat m / (\hat v + \lambda)$.
-   - Project back to the parameter basis: $\Delta\theta = Q_L \, \Delta\tilde\theta \, Q_R^\top$. Because the $Q$ matrices are orthonormal, $\|\Delta\theta\|_2 = \|\Delta\tilde\theta\|_2$. The trust region bound is preserved exactly.
+   - Set $T=c\sqrt{P}$ for every loss, where $c$ is `trust_radius` and $P$ is the number of scalar entries in this tensor. Use the Hebden solve in §2 to find the smallest $\lambda\ge\varepsilon$ satisfying $\|\hat m / (\hat v + \lambda)\|_2 \le T$. If `trust_radius=None`, use $\lambda=\varepsilon$.
+   - Compute $\Delta\tilde\theta = \hat m / (\hat v + \lambda)$ and clamp each coordinate to `[-1, 1]`.
+   - Rotate back to the parameter basis with $\Delta\theta = Q_L \, \Delta\tilde\theta \, Q_R^\top$. The orthonormal rotation preserves the RMS bound.
    - Apply with $-\text{lr}$, then decoupled weight decay. Gnome owns no learning-rate schedule: `lr` is read from the parameter group on every step and multiplies the update *after* the trust-region solve, so it scales step length linearly and any `torch.optim.lr_scheduler` drives Gnome exactly as it drives AdamW.
    - Update the Kronecker factor EMAs from $g_s g_s^\top$ and $g_s^\top g_s$ (`shampoo_beta`), or from the main gradient when `use_soap_basis=True`.
    - At a scheduled refresh, compute the new eigenbases using one subspace iteration plus QR. Apply squared-overlap transport to the curvature EMA and unsquared-overlap transport to the gradient EMA (§6.3). These transported EMAs are ready before the next step incorporates its rotated gradients. Between refreshes, both remain in the current basis.

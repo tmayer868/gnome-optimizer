@@ -16,14 +16,14 @@ CONFIG = {
     # comparison. Choices: 'mlp', 'modified', 'fused', 'fused-modified'.
     'arch': 'mlp',
     # Initialization bound multiplier (including biases); FusedLinear defaults to 1.
-    'init_bound': 3.0,
+    'init_bound': 1.0,
     # arch fused / fused-modified only: consecutive hidden layers per parameter tensor. 1 = one
     # tensor per layer, the control every larger value is compared against. 0 (default) fuses the
     # whole stack.
     'fuse_every': 0,
     'seed': 0,
     'steps': 250000,
-    'n_pde': 8_000,
+    'n_pde': 6_000,
     'n_ic': 256,
     'n_bc': 256,
     'weights': [1.0, 1.0, 1.0],  # [pde, IC, periodic BC]
@@ -36,12 +36,12 @@ CONFIG = {
     'fix_after': None,
     # Network width. Default 50 follows Krishnapriyan.
     'hidden': 55,
-    'depth': 8,
+    'depth': 6,
     'float64': True,
     'diagnostics_every': 0,
     # Comma-separated parameter indices to log.
     'diagnostics_params': None,
-    'log_every': 200,
+    'log_every': 10,
     'runs_dir': 'runs',
     'quiet': False,
     # Each optimizer keeps its own hyperparameters and learning-rate schedule.
@@ -80,7 +80,7 @@ CONFIG = {
             'lr': 0.003,
             'warmup_steps': 0,
             'cosine_decay': 0.0,
-            'soap_steps': 1000,
+            'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
         },

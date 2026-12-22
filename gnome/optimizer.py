@@ -1404,10 +1404,14 @@ class Gnome(Optimizer):
         if trust_radius is None:
             lam = eps
         else:
-            # Keep the radius on device. math.sqrt would synchronize once per tensor.
-            T = trust_radius * (10 + p.square().sum()).sqrt()
+            T = trust_radius * math.sqrt(p.numel())
             lam = self._lm_lambda(grad_hat, gnd_hat, T, eps,
                                   lam_prev=state.get("lm_lambda"))
+            # if np.random.rand() < .001:
+            #     print(lam,
+            #           gnd_hat.mean(),
+            #           (gnd_hat > lam).double().mean(),
+            #           p.shape)
         state["lm_lambda"] = lam
         # Newton step in the rotated basis, damped by lam.
 

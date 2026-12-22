@@ -5,10 +5,10 @@ None keeps an existing automatic/default-dependent setting where supported.
 
 CONFIG = {
     # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden', 'engdw'.
-    'optimizer': 'gnome',
+    'optimizer': 'soap+ssbroyden',
     # Reaction coefficient. Vanilla whole-domain PINNs are already near 100% relative error at
     # rho=5; rho=10 is the harder published rung.
-    'rho': 10.0,
+    'rho': 5.0,
     # The plain MLP matches the published benchmark; other choices are architecture or tensor-
     # grouping ablations. Choices: 'mlp', 'modified', 'fused', 'fused-modified'.
     'arch': 'mlp',
@@ -21,7 +21,7 @@ CONFIG = {
     # BC block. Choices: 'none', 'periodic'.
     'seed': 5,
     'steps': 100000,
-    'n_pde': 4000,
+    'n_pde': 6000,
     'n_ic': 256,
     'n_bc': 256,
     'weights': [1.0, 1.0, 1.0],  # [pde, IC, periodic BC]
@@ -44,7 +44,7 @@ CONFIG = {
     'diagnostics_every': 0,
     # Comma-separated parameter indices for Gnome diagnostics.
     'diagnostics_params': None,
-    'log_every': 200,
+    'log_every': 20,
     'runs_dir': 'runs',
     'quiet': False,
     # Each optimizer keeps its own hyperparameters and learning-rate schedule.
@@ -83,7 +83,7 @@ CONFIG = {
             'lr': 0.001,
             'warmup_steps': 0,
             'cosine_decay': 1.0,
-            'soap_steps': 0,
+            'soap_steps': 5_000,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
         },

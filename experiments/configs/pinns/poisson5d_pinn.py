@@ -13,20 +13,20 @@ CONFIG = {
     # regardless; only the Laplacian/gradient/param path is true float64. Choices: 'float32',
     # 'float64'.
     'dtype': 'float32',
-    'steps': 15_000,
+    'steps': 50_000,
     # Problem dimension.
-    'd': 12,
+    'd': 25,
     # Choices: 'mlp' (one parameter tensor per layer), 'fused' (group hidden layers).
     'arch': 'mlp',
     # Fused only: consecutive hidden layers per tensor. 0 fuses the full hidden stack;
     # 1 keeps separate layers; 2 groups pairs, with a shorter final chunk if needed.
     'fuse_every': 1,
     # MLP width.
-    'hidden': 128,
+    'hidden': 164,
     # Total number of linear layers (input + hidden + output).
     'depth': 8,
     # Interior collocation points per step (paper: 3000).
-    'n_int': 6_000,
+    'n_int': 4_000,
     # Boundary collocation points per step (paper: 500).
     'n_bc': 500,
     # Use |∂Ω|=2d weighting on the BC block (paper's Background loss) instead of equal block
@@ -43,7 +43,7 @@ CONFIG = {
     # Comma-separated parameter indices to log, e.g. '0,4'. Default logs every parameter, which
     # is one record per tensor per logged step — narrow it to keep the file readable.
     'diagnostics_params': None,
-    'log_every': 100,
+    'log_every': 50,
     'runs_dir': 'runs',
     'quiet': False,
     # Each optimizer keeps its own hyperparameters and learning-rate schedule.
@@ -65,8 +65,8 @@ CONFIG = {
         'gnome': {
             'aux_n_int': 180,
             'aux_n_bc': 30,
-            'lr': 3e-2,
-            'trust_region': 0.02,
+            'lr': 5e-2,
+            'trust_region': 0.03,
             'eps': 1e-12,
             'beta1': 0.99,
             'beta2': 0.99,

@@ -33,10 +33,10 @@ CONFIG = {
     'n_ic': 2000,
     'n_bc': 200,
     # Network width.
-    'hidden': 128,
+    'hidden': 96,
     # Network depth: Linear-layer count for arch mlp, number of gated hidden layers for arch
     # modified.
-    'depth': 10,
+    'depth': 8,
     # Log Gnome's internal state — curvature spectrum, LM damping, trust-region usage — every N
     # steps to a sibling runs/.../{run_id}.diag.jsonl. 0 (default) disables it entirely. Gnome
     # only: SOAP and AdamW expose no such hook.
@@ -66,8 +66,8 @@ CONFIG = {
         'gnome': {
             'partition_residuals': False,
             'aux_frac': 0.1,
-            'lr': 0.007,
-            'trust_region': 0.15,
+            'lr': 0.01,
+            'trust_region': 0.10,
             'eps': 1e-12,
             'beta1': 0.95,
             'beta2': 0.99,

@@ -13,7 +13,7 @@ CONFIG = {
     # Interior collocation points per step. The paper does not state this for the 2D viscous
     # case, so the default is inherited from burgers_pinn. The front is only 2nu=0.008 thick, so
     # this is the knob most likely to set the accuracy floor — sweep it first.
-    'n_pde': 4000,
+    'n_pde': 6000,
     # Initial-condition points per step (t=0).
     'n_ic': 200,
     # Boundary points per step, spread over all four spatial faces of the unit square.
@@ -24,9 +24,9 @@ CONFIG = {
     # fixed_dataset=True takes precedence.
     'fix_after': None,
     # MLP width. Default 20 reproduces the paper's 3881 parameters with depth 11.
-    'hidden': 48,
+    'hidden': 20,
     # Total linear layers (paper: 10 hidden + output).
-    'depth': 5,
+    'depth': 11,
     # float64 is likely needed to approach the paper's 5.8e-7: second-order autodiff on a
     # 0.008-thick front hits a ~1e-5 floor in float32. MPS has no float64 and falls back to CPU.
     # Choices: 'float32', 'float64'. ENGD-W and SOAP + SS-Broyden always use float64.
