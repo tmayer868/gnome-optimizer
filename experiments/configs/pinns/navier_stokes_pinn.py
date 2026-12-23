@@ -51,7 +51,7 @@ CONFIG = {
             'aux_frac': 0.10,
             'lr': 0.05,
             'trust_region': .05,
-            'eps': 1e-12,
+            'eps': 1e-20,
             'beta1': 0.95,
             'beta2': 0.99,
             'weight_decay': 1e-08,
