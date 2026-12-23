@@ -161,12 +161,8 @@ def test_invalid_transport_mode_rejected():
 def test_pinn_config_forwards_transport_mode(experiment, mode):
     import importlib
     module = importlib.import_module(f"experiments.pinns.{experiment}_pinn")
-    args = module.parse_args({"optimizers": {"gnome": {"basis_transport": mode}}})
-    p = nn.Parameter(torch.ones(2, 3, dtype=torch.float64))
-    opt, config, _ = module.build_optimizer(
-        "gnome", [p], lr=0.001, weight_decay=0, warmup=0,
-        total_steps=3, cosine_decay=1, basis_transport=args.basis_transport,
-    )
+    args = module.parse_args({"optimizer": "gnome", "basis_transport": mode})
+    opt, config, _ = module.build_optimizer(nn.Linear(3, 2), args)
     assert config["basis_transport"] == mode
     assert opt.param_groups[0]["basis_transport"] == mode
     with pytest.raises(SystemExit):

@@ -106,8 +106,7 @@ def test_real_refinement(tmp_path, monkeypatch, soap_steps, fixed, fix_after):
     assert meta["fixed_dataset"] == fixed
     assert meta["fixed_from_step"] == freeze
     assert meta["sampling"] == ("fixed" if freeze == 0 else
-                                "resample_then_fixed" if fix_after is not None else
-                                "resample_soap_then_fixed")
+                                "resample_then_fixed")
     assert meta["opt.soap_steps"] == soap_steps
     assert meta["opt.ssbroyden_steps"] == 5 - soap_steps
     assert meta["opt.betas"] == [0.8, 0.96]
@@ -124,7 +123,7 @@ def test_real_refinement(tmp_path, monkeypatch, soap_steps, fixed, fix_after):
         assert any(warm_updates)
         # The two-step cosine schedule reaches its midpoint on the second SOAP step.
         assert [m["lr"] for m in train[:soap_steps]] == pytest.approx([1e-3, 5.5e-4])
-    assert all(m["lr"] == args.ssbroyden_lr for m in train[soap_steps:])
+    assert all(m["line_search_initial_lr"] == args.ssbroyden_lr for m in train[soap_steps:])
     assert [r["step"] for r in records if r["type"] == "val"] == ([soap_steps, 5] if soap_steps else [5])
     assert any(decreases)
     assert all(t.dtype == torch.float64 for t in refinement_batches[0])

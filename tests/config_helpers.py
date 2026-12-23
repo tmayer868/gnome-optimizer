@@ -19,6 +19,9 @@ def config_overrides(module, options):
         name = flag.removeprefix("--").replace("-", "_")
         name = {"embed": "embedding", "fourier_dim": "embed_dim",
                 "fourier_scale": "embed_scale"}.get(name, name)
+        if name == "float64" and "dtype" in fields:
+            result["float64"] = True
+            continue
         enabled = True
         if name == "arch" and "arch" not in fields and "model" in fields:
             name = "model"

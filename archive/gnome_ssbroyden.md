@@ -1,7 +1,7 @@
 # Historical Gnome warm-start comparison
 
 The Gnome + SS-Broyden experiment option and its pilot configs were removed
-when the [PINN options were standardized](pinn_options.md). The results below
+when the [PINN options were standardized](../docs/pinn_options.md). The results below
 are retained as a historical record. Current runners use SOAP + SS-Broyden.
 
 ## Paired fixed-dataset pilot

@@ -33,7 +33,7 @@ def small_problem(name, monkeypatch, tmp_path, **changes):
                     fixed_dataset=False, fix_after=1, float64_after=None,
                     n_pde=4, n_ic=3, n_bc=3, n_bc_per_edge=2, n_int=4,
                     n_eval=5, n_eval_t=3, n_eval_x=5, no_jaxpi_ref=True,
-                    float64=True, dtype="float64", arch="mlp", aux_n_int=2, aux_n_bc=2,
+                    dtype="float64", arch="mlp", aux_n_int=2, aux_n_bc=2,
                     warmup_steps=0, cosine_decay=1.0, soap_steps=1,
                     n_data=4)
     settings = {k: v for k, v in settings.items() if k in fields}
@@ -90,7 +90,7 @@ def test_config_contract(name):
     assert set(config["optimizers"]) == set(OPTIMIZERS) == {"gnome", "soap", "soap+ssbroyden", "adamw"}
     assert set(parser.schema["fields"]["embedding"][2]) == {"none", "periodic", "fourier"}
     assert {"fix_after", "fixed_dataset", "embed_dim", "embed_scale"} <= config.keys()
-    assert "float64" in config or "dtype" in config
+    assert config["dtype"] in ("float32", "float64")
     for removed in ("gnome+ssbroyden", "adamw+lbfgs", "woodbury", "engd"):
         with pytest.raises(SystemExit):
             module.parse_args(dict(optimizer=removed))
@@ -103,7 +103,7 @@ def test_all_optimizers_and_embeddings(name, optimizer, embedding, monkeypatch, 
     if optimizer == "soap+ssbroyden":
         pytest.importorskip("scimba_torch")
     module, args = small_problem(name, monkeypatch, tmp_path,
-                                 optimizer=optimizer, embedding=embedding)
+                                 optimizer=optimizer, embedding=embedding, partition_residuals=True)
     previous = torch.get_default_dtype()
     with open(module.train(args)) as file:
         records = [json.loads(line) for line in file]
@@ -169,3 +169,43 @@ def test_pure_ssbroyden(name, monkeypatch, tmp_path):
     assert records[0]["hyperparameters"]["fixed_from_step"] == 0
     assert all(r["metrics"]["phase"] == "ssbroyden" for r in records if r["type"] == "train")
     assert records[-1]["completed"]
+
+
+def test_rng_streams_and_step_metrics(tmp_path, monkeypatch):
+    from experiments.common.pinn_training import PinnRun
+
+    batches = []
+    original = PinnRun.begin_step
+
+    def capture(self, *args):
+        batch = original(self, *args)
+        batches.append(tuple(t.clone() for t in batch))
+        return batch
+
+    monkeypatch.setattr(PinnRun, "begin_step", capture)
+
+    module, args = small_problem("convection_pinn", monkeypatch, tmp_path,
+                                 optimizer="gnome", steps=5, fix_after=None,
+                                 n_pde=16, n_ic=8, n_bc=8, hidden=6, warmup_steps=2)
+
+    def run(optimizer, interval):
+        batches.clear()
+        args.optimizer, args.log_every = optimizer, interval
+        records = [json.loads(line) for line in Path(module.train(args)).read_text().splitlines()]
+        train = [r for r in records if r["type"] == "train"]
+        assert [r["step"] for r in train] == list(range(1, 6))
+        assert records[-1]["total_closure_evaluations"] == 5
+        assert 0 < records[-1]["training_seconds"] <= records[-1]["wall_time_seconds"]
+        for r in records:
+            if r["type"] == "val":
+                m = r["metrics"]
+                assert m["lr"] == train[r["step"] - 1]["metrics"]["lr"]
+                assert m["val_loss"] == pytest.approx(m["pde"] + m["ic"] + m["bc"])
+        return list(batches), [r["metrics"]["train_loss"] for r in train]
+
+    expected, losses = run("gnome", 1)
+    for optimizer in ("gnome", "soap", "adamw"):
+        actual, values = run(optimizer, 3)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        if optimizer == "gnome":
+            assert values == losses

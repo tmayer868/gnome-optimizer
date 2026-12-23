@@ -1,6 +1,6 @@
 # Experimental Woodbury GGN
 
-`gnome.experimental.WoodburyGGN` maintains a finite EMA of raw GGN surrogate
+`archive.woodbury.WoodburyGGN` maintains a finite EMA of raw GGN surrogate
 gradients separately for every 2D parameter tensor. It applies the damped
 inverse of that empirical block using a dense solve in history space. It
 reuses `Gnome._compute_loss` and `Gnome._build_surrogate` directly, including
@@ -137,7 +137,7 @@ were exercised here; accelerator tests skip when the devices are unavailable.
 ## Python API
 
 ```python
-from gnome.experimental import WoodburyGGN
+from archive.woodbury import WoodburyGGN
 
 opt = WoodburyGGN(model.parameters(), lr=1e-3, beta1=0.0, beta2=0.99,
                   damping=1e-3, history_tol=0.01, curvature_warmup_steps=100,

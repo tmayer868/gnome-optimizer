@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -53,6 +54,15 @@ def _git_sha() -> Optional[str]:
         return None
 
 
+def _git_dirty() -> Optional[bool]:
+    try:
+        return bool(subprocess.check_output(
+            ["git", "status", "--porcelain"], stderr=subprocess.DEVNULL
+        ))
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
 def _torch_version() -> Optional[str]:
     try:
         import torch
@@ -63,7 +73,7 @@ def _torch_version() -> Optional[str]:
 
 def make_run_id(experiment: str, optimizer: str, seed: int) -> str:
     """Construct a unique-ish run id from identity fields and a UNIX timestamp."""
-    return f"{experiment}_{optimizer}_seed{seed}_{int(time.time())}"
+    return f"{experiment}_{optimizer}_seed{seed}_{time.time_ns()}"
 
 
 def _coerce(value: Any) -> Any:
@@ -134,6 +144,8 @@ class RunLogger:
             "run_id": self.run_id,
             "hyperparameters": hyperparameters,
             "git_sha": _git_sha(),
+            "git_dirty": _git_dirty(),
+            "platform": platform.platform(),
             "torch_version": _torch_version(),
             "python_version": sys.version.split()[0],
             "start_time": time.time(),

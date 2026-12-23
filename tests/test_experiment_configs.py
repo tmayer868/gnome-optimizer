@@ -228,7 +228,7 @@ def test_kaggle_config_loads():
 @pytest.mark.parametrize("key,optimizer,updates", [
     *[("pinns/poisson_pinn", optimizer,
        dict(steps=2, hidden=3, depth=2, n_pde=4, n_bc_per_edge=2,
-            log_every=0, float64=True, soap_steps=1))
+            log_every=0, dtype="float64", soap_steps=1))
       for optimizer in ("gnome", "soap", "adamw", "soap+ssbroyden")],
 ])
 def test_entrypoint_trains_from_custom_config(key, optimizer, updates, tmp_path):

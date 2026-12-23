@@ -43,7 +43,7 @@ CONFIG = {
     "hidden": 64,
     "depth": 5,
     "optimizers": {
-        "gnome": {"lr": 1e-3, "eps": 1e-6},  # ...remaining Gnome settings...
+        "gnome": {"lr": 1e-3, "eps": 1e-20},  # ...remaining Gnome settings...
         "soap": {"lr": 5e-4},                # ...remaining SOAP settings...
         "adamw": {"lr": 1e-4},               # ...remaining AdamW settings...
         "soap+ssbroyden": {"soap_steps": 10000},  # ...remaining hybrid settings...
@@ -53,7 +53,7 @@ CONFIG = {
 
 For example, edit `CONFIG["optimizers"]["gnome"]["lr"]` to tune only Gnome.
 
-Reaction and convection expose top-level `init_bound=3.0`. This sets the
+Reaction and convection expose top-level `init_bound`. This sets the
 `FusedLinear` weight-and-bias initialization range to
 `[-init_bound / sqrt(fan_in), init_bound / sqrt(fan_in)]`; the class default is
 `1.0`. The setting applies to all four architectures, also scaling the existing
@@ -61,14 +61,14 @@ initialization of grouped hidden-layer blocks while retaining their zero biases.
 It is independent of optimizer selection, must be finite and positive, and is
 recorded in run metadata.
 
-Reaction, convection, and Allen–Cahn expose Gnome's EMA basis-update ablation
+All PINNs expose Gnome's EMA basis-update ablation
 as `CONFIG["optimizers"]["gnome"]["basis_transport"]`. Choose
 `"overlap"` (default) for squared-overlap curvature transport or
 `"soap"` for the previous permutation-only curvature handling.
 Both transport the gradient EMA as a vector. This changes EMA handling inside
 Gnome; select `optimizer="gnome"` for either mode. The chosen mode
 is recorded in run metadata and optimizer checkpoints.
-Allen–Cahn, Burgers 2D, convection, reaction, and Heat 5D enable
+All PINNs support
 `CONFIG["optimizers"]["gnome"]["partition_residuals"] = True`. Each auxiliary
 PDE/IC/BC residual block gets a separate curvature contribution, computed in one
 batched backward. Partition sizes follow the actual auxiliary batch on every
@@ -80,7 +80,7 @@ run metadata records whether partitioning is active.
 The lid-driven cavity exposes top-level `re`, `lid_c0`, and `reference_n`,
 plus `weights` in the order continuity, x-momentum, y-momentum, `bc_u`,
 `bc_v`, and the origin pressure gauge. `n_bc` is the count on each of the
-four walls. `optimizers["gnome"]["partition_residuals"]` defaults to `True`,
+four walls. `optimizers["gnome"]["partition_residuals"]` can be set to `True`,
 so those six blocks keep separate curvature contributions.
 
 KdV exposes top-level `weights=[1.0, 1.0, 1.0]` in PDE/IC/BC order,
@@ -97,14 +97,14 @@ regime), and an independent window `t_start`, `t_end`. `weights` is
 `[PDE, IC, BC]`. The periodic and Fourier embeddings drop the boundary block;
 `embedding='none'` keeps one block of `u`, `u_x`, `u_xx`, and `u_xxx`, with
 partition sizes `[n_pde_aux, n_ic_aux, 4 * n_bc_aux]`.
-`optimizers["gnome"]["partition_residuals"]` defaults to `True`.
+`optimizers["gnome"]["partition_residuals"]` can be set to `True`.
 `reference_modes`, `reference_dt`, and `reference_n_t` control the Fourier
 ETDRK4 cache. The solve always starts at physical time 0.
 
 KdV also supports top-level `float64_after=N`: run N steps in float32,
 then finish in float64 with the existing optimizer state and learning-rate
 schedule. `None` disables switching; `0` starts in float64.
-Require `0 <= N < steps` and do not combine it with `float64=True`.
+Require `0 <= N < steps` and do not combine it with `dtype="float64"`.
 An MPS run moves to CPU at the switch. The reference retains its original
 precision.
 
@@ -171,14 +171,8 @@ PINN files must use the nested layout, including all supplied optimizer blocks;
 the flat Python override API remains available for existing callers.
 The ViT continues to take its full nested config through `train(config)`.
 
-`scripts/sweep.py` merges each run's overrides into its base config and saves
-the resulting complete file under `runs/sweeps/<sweep_id>/`. It launches the
-runner with `--config` pointing to that snapshot. Nested overrides work for
-the PINNs and ViT, and both `True` and `False` are preserved. For PINN sweeps,
-flat optimizer overrides such as `lr=1e-3` are written into the selected
-optimizer's block; nested overrides can customize multiple blocks explicitly.
-`--dry-run` previews the
-sweep without creating files. `scripts/run_kaggle_nanogpt.sh` uses
+See [reproduction](../../docs/reproduction.md) for validated multi-seed
+sweeps and saved configs. `scripts/run_kaggle_nanogpt.sh` uses
 `transformers/modded_nanogpt_kaggle.py`.
 
 When adding a flat-config experiment, add its defaults here, register field

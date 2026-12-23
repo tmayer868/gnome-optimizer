@@ -24,7 +24,7 @@ from pathlib import Path
 
 def is_pinn(experiment: str) -> bool:
     return "pinn" in experiment or experiment in {
-        "allen_cahn_jaxpi", "burgers_jaxpi", "ginzburg_landau",
+        "heat_6d", "allen_cahn_jaxpi", "burgers_jaxpi", "ginzburg_landau",
     }
 
 

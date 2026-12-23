@@ -34,6 +34,7 @@ def test_training_and_metadata(tmp_path, monkeypatch, optimizer, embed):
         "--n-bc", "3",
         "--log-every", "1", "--runs-dir", str(tmp_path), "--quiet",
     ]))
+    args.fixed_dataset = False
     args.weights = [0.25, 2.0, 3.0]
     path = convection.train(args)
     with open(path) as file:

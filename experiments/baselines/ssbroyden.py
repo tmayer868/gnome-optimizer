@@ -35,12 +35,13 @@ def ssbroyden_class():
     return SSBroyden
 
 
-def build_soap_phase(model, args, *, precondition_frequency=10):
+def build_soap_phase(model, args):
     # Check the optional dependency before spending the SOAP training budget.
     ssbroyden_class()
     soap_cfg = dict(lr=args.lr, betas=(args.beta1, args.beta2),
-                    shampoo_beta=args.beta2, eps=1e-8, weight_decay=args.weight_decay,
-                    precondition_frequency=precondition_frequency, precondition_1d=True)
+                    shampoo_beta=args.beta2 if args.shampoo_beta is None else args.shampoo_beta,
+                    eps=1e-8, weight_decay=args.weight_decay,
+                    precondition_frequency=args.precondition_frequency, precondition_1d=True)
     opt = SOAP(model.parameters(), **soap_cfg)
     scheduler = cosine_scheduler(opt, args.warmup_steps, max(1, args.soap_steps),
                                  args.cosine_decay)

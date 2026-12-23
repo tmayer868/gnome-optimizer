@@ -55,7 +55,7 @@ def cosine_scheduler(
 def current_lr(optimizer: torch.optim.Optimizer) -> float:
     """The current learning rate of the optimizer's first parameter group.
 
-    This is the lr actually applied: no optimizer here transforms ``lr``
-    internally, so the scheduler's last write is what the update used.
+    Read before advancing the scheduler. For line searches this is the
+    starting trial rate, which can differ from the accepted step.
     """
     return float(optimizer.param_groups[0]["lr"])

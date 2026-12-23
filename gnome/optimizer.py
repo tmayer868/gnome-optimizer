@@ -109,7 +109,6 @@ import torch.nn.functional as F
 from torch.optim.optimizer import Optimizer
 import math
 import random
-import numpy as np
 
 from gnome.losses import (
     _relative_l2_terms,
@@ -1296,10 +1295,6 @@ class Gnome(Optimizer):
         surrogate_grads = [G_s] if isinstance(G_s, torch.Tensor) else G_s
         basis_grad = g if group["use_soap_basis"] else surrogate_grads
 
-        if "initial_sq_norm" not in state:
-            norm_sq = p.detach().square().sum()
-            state["initial_sq_norm"] = torch.where(norm_sq == 0, 1.0, norm_sq)
-
         if "step" not in state:
             state["step"] = 0
         if "grad_m" not in state:
@@ -1376,11 +1371,6 @@ class Gnome(Optimizer):
             T = trust_radius * math.sqrt(p.numel())
             lam = self._lm_lambda(grad_hat, gnd_hat, T, eps,
                                   lam_prev=state.get("lm_lambda"))
-            # if np.random.rand() < .001:
-            #     print(lam,
-            #           gnd_hat.mean(),
-            #           (gnd_hat > lam).double().mean(),
-            #           p.shape)
         state["lm_lambda"] = lam
         # Newton step in the rotated basis, damped by lam.
 

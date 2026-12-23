@@ -6,7 +6,7 @@ import math
 import torch
 from torch.optim import Optimizer
 
-from ..optimizer import Gnome
+from gnome.optimizer import Gnome
 
 
 class WoodburyGGN(Optimizer):

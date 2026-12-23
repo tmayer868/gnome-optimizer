@@ -43,7 +43,7 @@ CONFIG = {
     # float32 floor (~1e-6 relative), where the Gauss-Newton curvature estimate is reading round-
     # off; float64 moves that floor out of the way. MPS has no double support, so this falls back
     # to CPU there.
-    'float64': True,
+    'dtype': 'float64',
     # Switch to float64 after N float32 steps, preserving optimizer state and LR schedule.
     # Requires 0 <= N < steps; 0 starts in float64. MPS moves to CPU at the switch.
     # soap+ssbroyden promotes no later than its handoff, even if this is None.
@@ -72,6 +72,8 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'soap': {
+            'precondition_frequency': 1,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.001,
             'beta1': 0.99,
             'beta2': 0.999,
@@ -80,6 +82,8 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'gnome': {
+            'precondition_frequency': 10,
+            'shampoo_beta': None,  # follows beta2
             'basis_transport': 'overlap',
             'partition_residuals': False,
             'aux_frac': 0.1,
@@ -93,6 +97,8 @@ CONFIG = {
             'cosine_decay': 0.1,
         },
         'soap+ssbroyden': {
+            'precondition_frequency': 1,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.002,
             'beta1': 0.99,
             'beta2': 0.999,

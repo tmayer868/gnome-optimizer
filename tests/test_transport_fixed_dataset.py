@@ -43,7 +43,7 @@ def test_fixed_sampling_across_optimizers(tmp_path, monkeypatch, name, embed, op
     monkeypatch.setattr(module, "term_losses", capture_terms)
     config = load_config_dict(default_config_path(module.__file__))
     config.update(optimizer=optimizer, embedding=embed, arch="mlp", hidden=3, depth=3, steps=3,
-                  n_pde=5, n_ic=3, n_bc=2, fixed_dataset=fixed, float64=True,
+                  n_pde=5, n_ic=3, n_bc=2, fixed_dataset=fixed, dtype="float64",
                   log_every=1, diagnostics_every=0, quiet=True, runs_dir=str(tmp_path / "runs"))
     config["optimizers"][optimizer]["lr"] = 1e-3
     config["optimizers"]["gnome"]["aux_frac"] = 0.5
@@ -115,7 +115,7 @@ def test_delayed_freezing(tmp_path, monkeypatch, name, optimizer, fix_after, fix
     main, auxiliary, validation = {}, {}, []
     active_step = [0]
     residuals, terms = module.stacked_residuals, module.term_losses
-    log_train = module.RunLogger.log_train
+    log_train = module.PinnRun.log_train
 
     def capture_main(batch):
         saved = tuple(t.detach().clone() for t in batch)
@@ -139,17 +139,17 @@ def test_delayed_freezing(tmp_path, monkeypatch, name, optimizer, fix_after, fix
 
     def advance_step(logger, step, **metrics):
         log_train(logger, step, **metrics)
-        active_step[0] = step + 1
+        active_step[0] = step
 
     monkeypatch.setattr(module, "stacked_residuals", capture_residuals)
     monkeypatch.setattr(module, "term_losses", capture_terms)
-    monkeypatch.setattr(module.RunLogger, "log_train", advance_step)
+    monkeypatch.setattr(module.PinnRun, "log_train", advance_step)
     args = module.parse_args(dict(
         optimizer=optimizer, fix_after=fix_after, fixed_dataset=fixed,
         steps=5, soap_steps=3,
         arch="mlp", hidden=3, depth=3, n_pde=7, n_ic=4, n_bc=3,
         aux_frac=0.5, lr=1e-3, warmup_steps=0, cosine_decay=1.0,
-        float64=True, log_every=1, diagnostics_every=0, quiet=True,
+        dtype="float64", log_every=1, diagnostics_every=0, quiet=True,
         runs_dir=str(tmp_path),
     ))
     rows = [json.loads(line) for line in Path(module.train(args)).read_text().splitlines()]

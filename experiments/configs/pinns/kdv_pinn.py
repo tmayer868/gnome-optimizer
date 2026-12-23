@@ -32,7 +32,7 @@ CONFIG = {
     # modified.
     'depth': 6,
     # Float64 runs on CUDA or CPU. MPS falls back to CPU.
-    'float64': False,
+    'dtype': 'float32',
     # Switch after N float32 steps, keeping optimizer state and the LR schedule.
     # None disables; 0 starts in float64. Requires N < steps. MPS switches to CPU.
     'float64_after': None,
@@ -55,6 +55,8 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'soap': {
+            'precondition_frequency': 20,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.001,
             'beta1': 0.99,
             'beta2': 0.999,
@@ -63,6 +65,9 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'gnome': {
+            'precondition_frequency': 20,
+            'shampoo_beta': None,  # follows beta2
+            'basis_transport': 'overlap',
             'partition_residuals': False,
             'aux_frac': 0.1,
             'lr': 0.05,
@@ -75,6 +80,8 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'soap+ssbroyden': {
+            'precondition_frequency': 20,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.001,
             'beta1': 0.99,
             'beta2': 0.999,

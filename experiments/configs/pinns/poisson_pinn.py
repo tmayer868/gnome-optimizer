@@ -15,7 +15,7 @@ CONFIG = {
     'depth': 5,
     'arch': 'mlp',
     'fuse_every': 1,
-    'float64': True,
+    'dtype': 'float64',
     'diagnostics_every': 0,
     'diagnostics_params': None,
     'measure_rho_every': 0,
@@ -33,6 +33,8 @@ CONFIG = {
             'cosine_decay': 0.1,
         },
         'soap': {
+            'precondition_frequency': 10,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.01,
             'beta1': 0.95,
             'beta2': 0.99,
@@ -41,6 +43,10 @@ CONFIG = {
             'cosine_decay': 0.1,
         },
         'gnome': {
+            'precondition_frequency': 10,
+            'shampoo_beta': None,  # follows beta2
+            'partition_residuals': False,
+            'basis_transport': 'overlap',
             'aux_frac': 0.1,
             'lr': 0.025,
             'trust_region': 0.01,
@@ -52,6 +58,8 @@ CONFIG = {
             'cosine_decay': 0.1,
         },
         'soap+ssbroyden': {
+            'precondition_frequency': 10,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.01,
             'beta1': 0.95,
             'beta2': 0.99,

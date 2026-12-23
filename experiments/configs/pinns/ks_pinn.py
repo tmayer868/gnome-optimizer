@@ -50,7 +50,7 @@ CONFIG = {
     # Affine-layer count.
     'depth': 8,
     # SOAP + SS-Broyden uses float64. MPS falls back to CPU for float64.
-    'float64': False,
+    'dtype': 'float32',
     'diagnostics_every': 0,
     'diagnostics_params': None,
     'log_every': 100,
@@ -66,6 +66,8 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'soap': {
+            'precondition_frequency': 20,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.001,
             'beta1': 0.99,
             'beta2': 0.999,
@@ -74,6 +76,9 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'gnome': {
+            'precondition_frequency': 20,
+            'shampoo_beta': None,  # follows beta2
+            'basis_transport': 'overlap',
             'partition_residuals': False,
             'aux_frac': 0.1,
             'lr': 0.01,
@@ -86,6 +91,8 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'soap+ssbroyden': {
+            'precondition_frequency': 20,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.001,
             'beta1': 0.99,
             'beta2': 0.999,

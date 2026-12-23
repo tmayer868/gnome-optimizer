@@ -25,12 +25,9 @@ uv run --extra experiments --extra ssbroyden -m experiments.pinns.burgers2d_pinn
 `soap_steps` chooses the number of SOAP iterations; the remaining steps each
 perform one SS-Broyden update, including its strong-Wolfe line search.
 Zero SOAP steps permits a pure SS-Broyden run. SOAP uses the repository's
-baseline implementation with configurable `beta1`, `beta2`, and `weight_decay`,
-preconditioner EMA `shampoo_beta=beta2`, epsilon `1e-8`, preconditioner updates
-every 10 steps, and 1D preconditioning enabled. The block's warmup/cosine
-schedule spans only the SOAP phase. Defaults retain the previous hybrid's
-learning rate (1e-3), flat schedule, and zero weight decay. Warm-start budgets
-are 5,000 iterations for convection and 30,000 for reaction; moments match the respective standalone SOAP configuration.
+baseline implementation. The selected block controls `beta1`, `beta2`,
+`weight_decay`, `shampoo_beta` and `precondition_frequency`. The schedule
+spans the SOAP phase. Check each preset for its warm-start budget.
 `ssbroyden_lr` and `ssbroyden_tolerance_grad` control refinement; there is no
 schedule or weight decay in that phase.
 
@@ -52,18 +49,15 @@ Logs record the training phase, split budgets, Scimba version, sampling policy,
 and inverse-Hessian storage estimate. Scimba stores a dense P-by-P inverse
 Hessian: one float64 matrix takes `8*P*P` bytes, and updates require several
 additional dense temporaries. The 921-parameter pilot needs about 6.8 MB for
-one matrix; the existing deep 64-wide defaults require much more memory.
+one matrix. Larger networks can require much more memory.
 Iteration counts also exclude the extra objective/gradient evaluations inside
 each line search, so elapsed time matters when comparing optimizers.
 
 ## Burgers2D
 
 Set `optimizer='soap+ssbroyden'` in
-`experiments/configs/pinns/burgers2d_pinn.py`. Its optimizer block defaults to
-30,000 SOAP iterations at 1e-3 with betas `(0.99, 0.999)`, zero weight decay,
-and a flat schedule, followed by SS-Broyden for the rest of `steps`.
-These are starting settings, not a tuned result. `soap_steps=0` runs only
-SS-Broyden; `soap_steps` must be smaller than the total budget.
+`experiments/configs/pinns/burgers2d_pinn.py`. Set `soap_steps` below the total
+step budget. Zero runs SS-Broyden alone.
 
 Both phases use float64 regardless of `dtype`, with CPU fallback on MPS.
 The model, exact Dirichlet targets on all four spatial faces, and equal-weight
@@ -84,15 +78,13 @@ Set `optimizer='soap+ssbroyden'` in
 uv run --extra experiments --extra ssbroyden -m experiments.pinns.allen_cahn_pinn
 ```
 
-The new `optimizers['soap+ssbroyden']` block exposes `soap_steps` (default
-30,000), `ssbroyden_lr` (1.0), `ssbroyden_tolerance_grad` (1e-10), and the SOAP
-learning rate, moments, weight decay, and schedule. `steps` includes both phases.
-SOAP retains Allen–Cahn's standalone settings, including preconditioner updates
-every iteration. Its schedule spans only `soap_steps`.
+The SOAP phase uses the settings in `optimizers['soap+ssbroyden']`.
+Its schedule spans `soap_steps`. The preset refreshes the preconditioner
+every iteration.
 
 SOAP starts in the configured precision. The model and optimizer state promote
 to float64 at the earlier of `float64_after` and the SS-Broyden handoff;
-`float64_after=None` still promotes at the handoff. `float64=True` starts the
+`float64_after=None` still promotes at the handoff. `dtype="float64"` starts the
 whole run in double precision (set `float64_after=None` to satisfy the existing
 exclusive precision settings). On MPS, promotion moves the model to CPU.
 SS-Broyden always starts with a fresh identity inverse Hessian, using the

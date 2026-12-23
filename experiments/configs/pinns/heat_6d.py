@@ -38,6 +38,8 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'soap': {
+            'precondition_frequency': 10,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.001,
             'beta1': 0.99,
             'beta2': 0.999,
@@ -46,6 +48,9 @@ CONFIG = {
             'cosine_decay': 0.0,
         },
         'gnome': {
+            'precondition_frequency': 10,
+            'shampoo_beta': None,  # follows beta2
+            'basis_transport': 'overlap',
             'partition_residuals': False,
             'aux_frac': 0.1,
             'lr': 1e-2,
@@ -58,6 +63,8 @@ CONFIG = {
             'cosine_decay': 0.1,
         },
         'soap+ssbroyden': {
+            'precondition_frequency': 10,
+            'shampoo_beta': None,  # follows beta2
             'lr': 0.001,
             'beta1': 0.99,
             'beta2': 0.999,

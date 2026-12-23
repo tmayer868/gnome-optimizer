@@ -99,7 +99,7 @@ def test_real_refinement(module, embed, first_steps, warm_start, fixed, tmp_path
     records = [json.loads(line) for line in open(module.train(args))]
     meta = records[0]['hyperparameters']
     assert meta['dtype'] == 'torch.float64'
-    assert meta['sampling'] == ('fixed' if fixed or first_steps == 0 else f'resample_{warm_start}_then_fixed')
+    assert meta['sampling'] == ('fixed' if fixed or first_steps == 0 else 'resample_then_fixed')
     assert meta['opt.weight_decay'] == 0.001
     assert meta['opt.betas'] == [0.8, 0.96]
     assert meta['opt.shampoo_beta'] == 0.96

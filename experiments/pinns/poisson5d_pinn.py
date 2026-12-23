@@ -45,7 +45,7 @@ Gnome, SOAP, and AdamW get the same linear-warmup + cosine-decay schedule
 (``--cosine-decay`` sets the final-lr fraction; 1.0 gives warmup then constant,
 which suits Gnome on MSE since its step self-anneals as the residual shrinks).
 
-Precision defaults to the device's native float32; ``--dtype float64`` pushes
+Precision defaults to the device's native float32; ``dtype="float64"`` pushes
 below the ~1e-5 second-order-autodiff floor (MPS has no float64, so it falls
 back to CPU — use CUDA for real float64 runs).
 
@@ -74,16 +74,13 @@ import torch
 import torch.autograd as autograd
 import torch.nn as nn
 
-from gnome import Gnome, JsonlDiagnostics, stack_residuals
+from gnome import JsonlDiagnostics, stack_residuals
 from experiments.common import FusedLinear
 from experiments.common import MLP as _SharedMLP, ConcatEmbedding, FusedMLP
-from experiments.baselines import SOAP
+from experiments.common.pinn_training import PinnRun, build_optimizer
 from experiments.common import (
     DIVERGED_EXIT,
     diverged,
-    RunLogger,
-    cosine_scheduler,
-    current_lr,
     pick_device,
 )
 
@@ -212,13 +209,10 @@ def stacked_residuals(
     return stack_residuals([r_int, r_bc], weights)
 
 
-def term_losses(
-    model: nn.Module, n_int: int, n_bc: int, d: int,
-    device: torch.device, dtype: torch.dtype,
-) -> dict[str, float]:
-    """Per-block MSE for diagnostic logging (fresh batch)."""
-    r_int = pde_residual(model, sample_interior(n_int, d, device, dtype))
-    r_bc = bc_residual(model, sample_boundary(n_bc, d, device, dtype))
+def term_losses(model: nn.Module, batch) -> dict[str, float]:
+    interior, boundary = batch
+    r_int = pde_residual(model, interior.clone().requires_grad_(True))
+    r_bc = bc_residual(model, boundary)
     return {
         "pde": r_int.pow(2).mean().item(),
         "bc": r_bc.pow(2).mean().item(),
@@ -256,53 +250,6 @@ def eval_rel_l2(
     return float(rel)
 
 
-# ========================= Optimizer factory =========================
-
-def build_optimizer(
-    name: str, params, lr: float, weight_decay: float,
-    warmup: int, total_steps: int, cosine_decay: float, eps: float = 1e-6,
-    beta1: float = 0.9, beta2: float = 0.99,
-    trust_region: float = 1.0,
-):
-    """Construct the optimizer and its LR schedule.
-
-    Returns ``(optimizer, config, scheduler)``. Every optimizer gets the same
-    linear-warmup + cosine-decay schedule; ``cosine_decay`` is the final-lr
-    fraction (0.0 -> decay to zero, 1.0 -> warmup then constant). On MSE, 1.0
-    is the natural setting for Gnome -- its Gauss-Newton step self-anneals as
-    the residual shrinks -- where the gradient-RMS baselines do want the decay.
-    """
-    if name == "gnome":
-        cfg = dict(
-            lr=lr, weight_decay=weight_decay,
-            betas=(beta1, beta2), shampoo_beta=beta2, eps=eps,
-            precondition_frequency=2,
-            trust_radius=(trust_region if trust_region > 0 else None),
-            loss="mse", precondition_1d=True,
-        )
-        opt = Gnome(params, **cfg)
-    elif name == "soap":
-        cfg = dict(
-            lr=lr, weight_decay=weight_decay,
-            betas=(beta1, beta2), shampoo_beta=beta2, eps=1e-8,
-            precondition_frequency=10, precondition_1d=True,
-        )
-        opt = SOAP(params, **cfg)
-    elif name == "adamw":
-        cfg = dict(
-            lr=lr, weight_decay=weight_decay,
-            betas=(0.9, 0.999), eps=1e-8,
-        )
-        opt = torch.optim.AdamW(params, **cfg)
-    else:
-        raise ValueError(f"unknown optimizer: {name}")
-
-    scheduler = cosine_scheduler(opt, warmup, total_steps, cosine_decay)
-    cfg["warmup"] = warmup
-    cfg["cosine_decay_floor"] = cosine_decay
-    return opt, cfg, scheduler
-
-
 # ========================= CLI / training =========================
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -334,16 +281,7 @@ def train(args: argparse.Namespace) -> str:
                             embed_dim=args.embed_dim, embed_scale=args.embed_scale,
                         )).to(device=device, dtype=dtype)
 
-    if hybrid:
-        opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args)
-    else:
-        opt, opt_cfg, scheduler = build_optimizer(
-            args.optimizer, model.parameters(), args.lr, args.weight_decay,
-            warmup=args.warmup_steps, total_steps=args.steps,
-            cosine_decay=args.cosine_decay, eps=args.eps,
-            beta1=args.beta1, beta2=args.beta2,
-            trust_region=args.trust_region,
-        )
+    opt, opt_cfg, scheduler = build_optimizer(model, args)
 
     n_params = sum(p.numel() for p in model.parameters())
 
@@ -369,7 +307,7 @@ def train(args: argparse.Namespace) -> str:
         "device": str(device),
         **{f"opt.{k}": v for k, v in opt_cfg.items()},
     }
-    run = RunLogger(
+    run = PinnRun(
         experiment=EXPERIMENT,
         optimizer=args.optimizer,
         seed=args.seed,
@@ -428,64 +366,49 @@ def train(args: argparse.Namespace) -> str:
         return stack_residuals([r_int, r_bc], [1.0, float(2 * args.d)] if bcw else None)
 
     sampler = pinn.BatchSampler(args, lambda: draw(args.n_int, args.n_bc))
+
     for step in range(args.steps):
-        quasi_newton = hybrid and step >= args.soap_steps
         if hybrid and step == args.soap_steps:
             opt = pinn.build_ssbroyden_phase(model, args)
             scheduler = None
             run.log("optimizer", step=step, optimizer="ssbroyden")
-        main_batch = sampler.batch(step)
-        if args.optimizer == "gnome":
-            if sampler.fixed_batch is None:
-                aux_batch = draw(args.aux_n_int, args.aux_n_bc)
-            else:
-                aux_batch = tuple(pinn.subsample_block((block,), n)[0] for block, n in
-                                  zip(main_batch, (args.aux_n_int, args.aux_n_bc)))
-
-            def main_closure():
-                r = residual_fn(model, main_batch)
-                return r, torch.zeros_like(r)
-
-            def aux_closure():
-                r = residual_fn(model, aux_batch)
-                return r, torch.zeros_like(r)
-
-            loss = opt.step(main_closure, aux_closure)
-        elif quasi_newton:
-            loss = pinn.refinement_step(opt, model, main_batch, residual_fn)
-        else:
-            opt.zero_grad()
-            loss = residual_fn(model, main_batch).square().mean()
-            loss.backward()
-            opt.step()
+        main_batch = run.begin_step(step, opt, sampler, device)
+        aux_batch = partitions = None
+        if run.phase == "gnome":
+            with run.auxiliary.use(device):
+                if sampler.fixed_batch is None:
+                    aux_batch = draw(args.aux_n_int, args.aux_n_bc)
+                else:
+                    aux_batch = tuple(pinn.subsample_block((block,), n)[0] for block, n in
+                                      zip(main_batch, (args.aux_n_int, args.aux_n_bc)))
+            if args.partition_residuals:
+                partitions = [len(block) for block in aux_batch]
+        loss_val = run.update(opt, scheduler, model, residual_fn, main_batch, aux_batch, partitions)
 
         if (diag is not None and args.optimizer == "gnome"
                 and (step + 1) % args.diagnostics_every == 0):
             for record in opt.get_diagnostics(params=diag.params):
                 diag(record)
 
-        if scheduler is not None:
-            scheduler.step()
-
-        loss_val = float(loss.detach().item()) if torch.is_tensor(loss) else float(loss)
         if diverged(loss_val):
             if diag is not None:
                 diag.close()
             run.finish(completed=False, diverged=True, diverged_step=step)
             print(f"[{EXPERIMENT}] diverged at step {step} — stopping.", flush=True)
             raise SystemExit(DIVERGED_EXIT)
-        run.log_train(step, loss=loss_val, lr=current_lr(opt), **pinn.phase_metrics(args, step))
+        run.record_step(step + 1, loss_val)
         window.append(loss_val)
 
-        if ((args.log_every and (step + 1) % args.log_every == 0)
-                or step + 1 == args.steps or (hybrid and step + 1 == args.soap_steps)):
-            tl = term_losses(model, args.n_int, args.n_bc, args.d, device, dtype)
+        if pinn.should_validate(args, step + 1):
+            val_batch = run.validation_batch(sampler, device)
+            tl = term_losses(model, val_batch)
+            val_loss = pinn.weighted_loss(tl, [1.0, 2 * args.d] if bcw else None)
             rl2 = eval_rel_l2(model, x_eval, u_eval)
             last_avg = sum(window) / len(window)
             last_rel_l2 = rl2
             best_avg = min(best_avg, last_avg)
             best_rel_l2 = min(best_rel_l2, rl2)
-            run.log_val(step + 1, loss=last_avg, lr=current_lr(opt),
+            run.log_val(step + 1, avg_train_loss=last_avg, val_loss=val_loss,
                         pde=tl["pde"], bc=tl["bc"], rel_l2=rl2)
             if not args.quiet:
                 ms_per = (time.perf_counter() - t_start) / (step + 1) * 1000

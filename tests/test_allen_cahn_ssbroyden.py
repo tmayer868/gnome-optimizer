@@ -39,7 +39,7 @@ def test_hybrid_switches(tmp_path, monkeypatch, embed, fixed, fix_after,
     ))
     original_residuals, original_terms = ac.stacked_residuals, ac.term_losses
     original_qn_step, original_soap_step = cls.step, SOAP.step
-    original_log_train = ac.RunLogger.log_train
+    original_log_train = ac.PinnRun.log_train
     active_step = [0]
     main, validation, soap_dtypes, qn_batches = {}, [], [], []
     soap_params = []
@@ -89,13 +89,13 @@ def test_hybrid_switches(tmp_path, monkeypatch, embed, fixed, fix_after,
 
     def advance(logger, step, **metrics):
         original_log_train(logger, step, **metrics)
-        active_step[0] = step + 1
+        active_step[0] = step
 
     monkeypatch.setattr(ac, 'stacked_residuals', residuals)
     monkeypatch.setattr(ac, 'term_losses', terms)
     monkeypatch.setattr(SOAP, 'step', soap_step)
     monkeypatch.setattr(cls, 'step', qn_step)
-    monkeypatch.setattr(ac.RunLogger, 'log_train', advance)
+    monkeypatch.setattr(ac.PinnRun, 'log_train', advance)
     args = ac.parse_args(dict(
         optimizer='soap+ssbroyden', steps=5, soap_steps=soap_steps,
         hidden=3, depth=3, arch='mlp', embed=embed, embed_dim=4,

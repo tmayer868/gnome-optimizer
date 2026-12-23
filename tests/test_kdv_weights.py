@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from experiments.pinns import kdv_pinn as kdv
+from gnome import Gnome
 
 
 @pytest.mark.parametrize("weights", [(0.25, 2., 3.), (0., 1., 0.)])
@@ -35,11 +36,11 @@ def test_training_uses_weights_and_actual_auxiliary_partitions(tmp_path, monkeyp
     monkeypatch.setattr(kdv, "load_kdv_reference", lambda: (
         torch.linspace(0, 1, 2), torch.linspace(-1, 1, 3), torch.ones(2, 3)))
     seen = []
-    original_step = kdv.Gnome.step
+    original_step = Gnome.step
     def step(self, main, auxiliary, **kwargs):
         seen.append(kwargs.get("surrogate_partition_sizes"))
         return original_step(self, main, auxiliary, **kwargs)
-    monkeypatch.setattr(kdv.Gnome, "step", step)
+    monkeypatch.setattr(Gnome, "step", step)
     args = kdv.parse_args(dict(
         optimizer=optimizer, steps=2, hidden=3, depth=2, embed="none",
         n_pde=3, n_ic=2, n_bc=1, weights=[0.5, 2., 3.],

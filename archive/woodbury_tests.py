@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from gnome import Gnome
-from gnome.experimental import WoodburyGGN
+from archive.woodbury import WoodburyGGN
 from experiments.pinns import poisson_pinn as poisson
 
 

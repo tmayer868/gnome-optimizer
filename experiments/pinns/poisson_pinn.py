@@ -53,21 +53,17 @@ import torch.autograd as autograd
 import torch.nn as nn
 
 from gnome import (
-    Gnome,
     JsonlDiagnostics,
     format_records,
     measure_rho,
     stack_residuals,
 )
-from experiments.baselines import SOAP
+from experiments.common.pinn_training import PinnRun, build_optimizer
 from experiments.common import (
     DIVERGED_EXIT,
     ConcatEmbedding,
     FusedMLP,
     diverged,
-    RunLogger,
-    cosine_scheduler,
-    current_lr,
     pick_device,
 )
 from experiments.common import MLP as _SharedMLP
@@ -255,53 +251,6 @@ def eval_rel_l2(
     return float(num / den)
 
 
-# ========================= Optimizer factory =========================
-
-def build_optimizer(
-    name: str, params, lr: float, weight_decay: float,
-    warmup: int, total_steps: int, cosine_decay: float, eps: float = 1e-6,
-    beta1: float = 0.9, beta2: float = 0.99,
-    trust_region: float = 1.0,
-):
-    """Construct the optimizer and its LR schedule.
-
-    Returns ``(optimizer, config, scheduler)``. Every optimizer gets the same
-    linear-warmup + cosine-decay schedule; ``cosine_decay`` is the final-lr
-    fraction (0.0 -> decay to zero, 1.0 -> warmup then constant). On MSE, 1.0
-    is the natural setting for Gnome -- its Gauss-Newton step self-anneals as
-    the residual shrinks -- where the gradient-RMS baselines do want the decay.
-    """
-    if name == "gnome":
-        cfg = dict(
-            lr=lr, weight_decay=weight_decay,
-            betas=(beta1, beta2), shampoo_beta=beta2, eps=eps,
-            precondition_frequency=10,
-            trust_radius=(trust_region if trust_region > 0 else None),
-            loss="mse", precondition_1d=True,
-        )
-        opt = Gnome(params, **cfg)
-    elif name == "soap":
-        cfg = dict(
-            lr=lr, weight_decay=weight_decay,
-            betas=(beta1, beta2), shampoo_beta=beta2, eps=1e-8,
-            precondition_frequency=10, precondition_1d=True,
-        )
-        opt = SOAP(params, **cfg)
-    elif name == "adamw":
-        cfg = dict(
-            lr=lr, weight_decay=weight_decay,
-            betas=(0.9, 0.999), eps=1e-8,
-        )
-        opt = torch.optim.AdamW(params, **cfg)
-    else:
-        raise ValueError(f"unknown optimizer: {name}")
-
-    scheduler = cosine_scheduler(opt, warmup, total_steps, cosine_decay)
-    cfg["warmup"] = warmup
-    cfg["cosine_decay_floor"] = cosine_decay
-    return opt, cfg, scheduler
-
-
 # ========================= CLI / training =========================
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -328,7 +277,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 def train(args: argparse.Namespace) -> str:
     hybrid = args.optimizer == "soap+ssbroyden"
     fixed_dataset = args.fixed_dataset
-    if args.float64 or hybrid:
+    if args.dtype == "float64" or hybrid:
         torch.set_default_dtype(torch.float64)
     device = pick_device()
     if device.type == "mps" and torch.get_default_dtype() == torch.float64:
@@ -339,16 +288,7 @@ def train(args: argparse.Namespace) -> str:
         embedding=pinn.build_embedding(args.embedding, 2, spatial_dims=(0, 1),
                                        embed_dim=args.embed_dim, embed_scale=args.embed_scale),
     ).to(device)
-    if hybrid:
-        opt, opt_cfg, scheduler = pinn.build_soap_phase(model, args)
-    else:
-        opt, opt_cfg, scheduler = build_optimizer(
-            args.optimizer, model.parameters(), args.lr, args.weight_decay,
-            warmup=args.warmup_steps, total_steps=args.steps,
-            cosine_decay=args.cosine_decay, eps=args.eps,
-            beta1=args.beta1, beta2=args.beta2,
-            trust_region=args.trust_region,
-        )
+    opt, opt_cfg, scheduler = build_optimizer(model, args)
 
     uses_surrogate = args.optimizer == "gnome"
     n_pde_aux = max(1, int(args.n_pde * args.aux_frac)) if uses_surrogate else 0
@@ -386,7 +326,7 @@ def train(args: argparse.Namespace) -> str:
         "dtype": str(torch.get_default_dtype()),
         **{f"opt.{k}": v for k, v in opt_cfg.items()},
     }
-    run = RunLogger(
+    run = PinnRun(
         experiment=EXPERIMENT,
         optimizer=args.optimizer,
         seed=args.seed,
@@ -449,36 +389,24 @@ def train(args: argparse.Namespace) -> str:
     best_avg = best_rel_l2 = float("inf")
     sampler = pinn.BatchSampler(args, lambda: sample_batch(args.n_pde, args.n_bc_per_edge, device))
 
+    residual_fn = stacked_residuals
+
     for step in range(args.steps):
-        quasi_newton = hybrid and step >= args.soap_steps
         if hybrid and step == args.soap_steps:
             opt = pinn.build_ssbroyden_phase(model, args)
             scheduler = None
             run.log("optimizer", step=step, optimizer="ssbroyden")
-        main_batch = sampler.batch(step)
-        if uses_surrogate:
-            if sampler.fixed_batch is not None:
-                aux_batch = sample_aux_from_batch(main_batch, n_pde_aux, n_bc_aux_per_edge)
-            else:
-                aux_batch = sample_batch(n_pde_aux, n_bc_aux_per_edge, device)
-
-            def main_closure():
-                r = stacked_residuals(model, main_batch)
-                return r, torch.zeros_like(r)
-
-            def aux_closure():
-                r = stacked_residuals(model, aux_batch)
-                return r, torch.zeros_like(r)
-
-            loss = opt.step(main_closure, aux_closure)
-        elif quasi_newton:
-            loss = pinn.refinement_step(opt, model, main_batch, stacked_residuals)
-        else:
-            opt.zero_grad()
-            r = stacked_residuals(model, main_batch)
-            loss = (r ** 2).sum() / r.shape[0]
-            loss.backward()
-            opt.step()
+        main_batch = run.begin_step(step, opt, sampler, device)
+        aux_batch = partitions = None
+        if run.phase == "gnome":
+            with run.auxiliary.use(device):
+                if sampler.fixed_batch is not None:
+                    aux_batch = sample_aux_from_batch(main_batch, n_pde_aux, n_bc_aux_per_edge)
+                else:
+                    aux_batch = sample_batch(n_pde_aux, n_bc_aux_per_edge, device)
+            if args.partition_residuals:
+                partitions = [len(aux_batch[0]), len(aux_batch[2])]
+        loss_val = run.update(opt, scheduler, model, residual_fn, main_batch, aux_batch, partitions)
 
         if (diag is not None and args.optimizer == "gnome"
                 and (step + 1) % args.diagnostics_every == 0):
@@ -501,11 +429,6 @@ def train(args: argparse.Namespace) -> str:
                 print(f"  [rho @ step {step + 1}]")
                 print(format_records(records, prefix="    "), flush=True)
 
-        applied_lr = current_lr(opt)
-        if scheduler is not None:
-            scheduler.step()
-
-        loss_val = float(loss.detach().item()) if torch.is_tensor(loss) else float(loss)
         if diverged(loss_val):
             run.finish(completed=False, diverged=True, diverged_step=step)
             if diag is not None:
@@ -514,20 +437,21 @@ def train(args: argparse.Namespace) -> str:
                 rho_log.close()
             print(f"[{EXPERIMENT}] diverged at step {step} — stopping.", flush=True)
             raise SystemExit(DIVERGED_EXIT)
-        run.log_train(step, loss=loss_val, lr=applied_lr, **pinn.phase_metrics(args, step))
+        run.record_step(step + 1, loss_val)
         window.append(loss_val)
 
-        if (args.log_every and (step + 1) % args.log_every == 0) or step + 1 == args.steps or (hybrid and step + 1 == args.soap_steps):
+        if pinn.should_validate(args, step + 1):
+            val_batch = run.validation_batch(sampler, device)
             tl = term_losses(
-                model, sample_batch(args.n_pde, args.n_bc_per_edge, device)
+                model, val_batch
             )
+            val_loss = sum(tl.values())
             rl2 = eval_rel_l2(model, x_ref, y_ref, u_ref, device)
             last_avg = sum(window) / len(window)
             last_rel_l2 = rl2
             best_avg = min(best_avg, last_avg)
             best_rel_l2 = min(best_rel_l2, rl2)
-            run.log_val(step + 1, loss=last_avg,
-                        lr=current_lr(opt),
+            run.log_val(step + 1, avg_train_loss=last_avg, val_loss=val_loss,
                         pde=tl["pde"], bc=tl["bc"], rel_l2=rl2)
             if not args.quiet:
                 ms_per = (time.perf_counter() - t_start) / (step + 1) * 1000

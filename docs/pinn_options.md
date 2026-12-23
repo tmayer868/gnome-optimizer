@@ -8,12 +8,17 @@ optimizer choices in its Python `CONFIG`:
 'embedding': 'none',  # none, periodic, fourier
 'embed_dim': 32,      # even Fourier feature count
 'embed_scale': 1.0,   # Fourier projection initialization scale
+'dtype': 'float64',  # float32 or float64
 'fixed_dataset': False,
 'fix_after': None,
 ```
 
 Keep all four blocks in `CONFIG['optimizers']`, including the inactive ones.
-When reusing an older config, remove any additional optimizer blocks.
+Start from a current preset when porting an older config. Gnome, SOAP and
+the SOAP warm start each expose `precondition_frequency` and `shampoo_beta`.
+A value of `None` for `shampoo_beta` uses the selected block's `beta2`.
+Gnome also exposes `basis_transport` (`overlap` or `soap`) and
+`partition_residuals` for separate curvature contributions per residual block.
 
 `embedding='none'` uses raw coordinates. `periodic` uses deterministic spatial
 sine/cosine harmonics; time remains a raw input. `fourier` adds a frozen random
@@ -35,11 +40,9 @@ points. Gnome samples auxiliary subsets of the frozen main batch while
 preserving coordinate tuples and residual blocks. Navier–Stokes always keeps
 its sparse observations fixed; these controls apply to PDE collocation.
 
-Set the existing `float64=True` or `dtype='float64'` precision field in the
-experiment's config. Wave and Navier–Stokes now also expose `float64`.
-Float64 uses CPU when the selected device is MPS. SOAP + SS-Broyden uses float64 throughout except Allen–Cahn,
+Set `dtype` to `float32` or `float64`. Float64 uses CPU when the selected device is MPS. SOAP + SS-Broyden uses float64 throughout except Allen–Cahn,
 which retains its optional float32 warm start and promotes by the handoff.
-Allen–Cahn and KdV retain `float64_after` for staged precision. Precision
+Allen–Cahn and KdV retain `float64_after` for staged precision with `dtype="float32"`. Precision
 changes are local to a training invocation and do not leak into later runs.
 
 For `soap+ssbroyden`, `steps` includes both phases. Its block supplies

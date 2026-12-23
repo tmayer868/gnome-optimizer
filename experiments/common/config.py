@@ -98,6 +98,11 @@ class ConfigParser(argparse.ArgumentParser):
         try:
             if isinstance(args, Mapping):
                 args = dict(args)
+                if pinn_optimizer_fields(self.key) and "float64" in args:
+                    legacy = args.pop("float64")
+                    if type(legacy) is not bool or "dtype" in args:
+                        raise ValueError("Specify dtype or the legacy float64 boolean")
+                    args["dtype"] = "float64" if legacy else "float32"
                 # Python callers may still use the former embedding shorthand.
                 for old, new in (("embed", "embedding"), ("fourier_dim", "embed_dim"),
                                  ("fourier_scale", "embed_scale")):

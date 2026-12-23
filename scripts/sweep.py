@@ -1,40 +1,17 @@
 #!/usr/bin/env python3
-"""Sequential batch runner for hyperparameter sweeps.
-
-Edit ``RUNS`` below — a list of dicts, one per run. Each dict must have an
-``"experiment"`` key naming an experiment module by its leaf name (for
-example, ``"poisson_pinn"``); every other key overrides its CONFIG entry.
-Both True and False are explicit values. Nested dictionaries are merged
-recursively. An optional ``config`` key selects another base Python file.
-Each run gets a complete config snapshot in runs/sweeps/, passed via --config.
-Dry runs preview settings without writing files.
-
-Use ``grid(...)`` to build a cartesian-product sweep: list-valued keywords are
-swept, scalar ones are fixed (e.g. ``grid("poisson_pinn", optimizer="gnome",
-lr=[1e-3, 1e-2], eps=[1e-5, 1e-6])`` → 4 runs). Grids concatenate with ``+``.
-
-The runner executes each run one at a time, streaming its output live, and
-prints a pass/fail summary at the end. Each experiment writes its own JSONL
-artifact under ``runs/`` as usual, so results are captured automatically.
-
-    uv run python scripts/sweep.py            # run the sweep
-    uv run python scripts/sweep.py --dry-run  # just print the commands
-"""
-
-from __future__ import annotations
+"""Preview or execute a matrix of checked-in experiment presets."""
 
 import argparse
+import hashlib
+import importlib
 import itertools
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
 
-STEPS  = 70_000
-# ----------------------------------------------------------------------
-# Grid helper
-# ----------------------------------------------------------------------
 def grid(experiment: str, **params) -> list[dict]:
     """Expand a cartesian-product grid into a list of run dicts.
 
@@ -43,9 +20,9 @@ def grid(experiment: str, **params) -> list[dict]:
     list of run dicts (each with ``"experiment"`` set), so grids can be
     concatenated with ``+`` or mixed with hand-written dicts.
 
-        grid("poisson_pinn", optimizer="gnome", steps=STEPS,
-             lr=[1e-4, 1e-3], eps=[1e-5, 1e-6])
-        # -> 4 runs (lr × eps), all with optimizer=gnome, steps=STEPS
+        grid("poisson_pinn", optimizer="gnome", steps=70000,
+             lr=[1e-4, 1e-3], eps=[1e-20, 1e-16])
+        # -> 4 runs (lr × eps), all with optimizer=gnome, steps=70000
     """
     fixed = {k: v for k, v in params.items() if not isinstance(v, (list, tuple))}
     swept = {k: list(v) for k, v in params.items() if isinstance(v, (list, tuple))}
@@ -56,82 +33,13 @@ def grid(experiment: str, **params) -> list[dict]:
     return runs
 
 # ----------------------------------------------------------------------
-# The sweep. Edit this.
-# ----------------------------------------------------------------------
-# Compare optimizers on Poisson and Burgers:
-
-RUNS = grid(
-    "poisson_pinn", optimizer="gnome", steps=STEPS, seed=0,
-    lr=1e-2,
-    eps=1e-6,
-    beta2=.99,
-    depth=8,
-)
-
-RUNS += grid(
-    "poisson_pinn", optimizer="soap", steps=STEPS, seed=0,
-    lr=1e-3,
-    beta2=.99,
-    hidden = 64,
-    depth = 8,
-)
-
-RUNS += grid(
-    "poisson_pinn", optimizer="adamw", steps=STEPS, seed=0,
-    lr=1e-3,
-    hidden=64,
-    depth=8,
-)
-
-RUNS += grid(
-    "burgers_pinn", optimizer="gnome", steps=STEPS, seed=0,
-    lr=1e-2,
-    eps=1e-6,
-    beta2=.99,
-    hidden=64,
-    depth=8,
-)
-
-RUNS += grid(
-    "burgers_pinn", optimizer="soap", steps=STEPS, seed=0,
-    lr=1e-3,
-    beta2=.99,
-    hidden=64,
-    depth=8,
-)
-
-RUNS += grid(
-    "burgers_pinn", optimizer="adamw", steps=STEPS, seed=0,
-    lr=1e-3,
-    hidden=64,
-    depth=8,
-)
-
-print(f"NUMBER OF RUNS: {len(RUNS)}")
-
-# Concatenate grids to sweep several experiments / optimizers in one batch:
-# RUNS = (
-#     grid("poisson_pinn", optimizer="gnome", steps=STEPS,
-#          lr=[1e-3, 1e-2], eps=[1e-5, 1e-6], beta2=[0.9, 0.95])
-#     + grid("poisson_pinn", optimizer="soap", steps=STEPS, cosine_decay=0.0,
-#            lr=[5e-4, 1e-3])
-#     + [{"experiment": "poisson_pinn", "optimizer": "gnome", "lr": 0.1}]  # or hand-write
-# )
-
-# Stop the whole sweep on the first failing run? Default False: log it and
-# keep going (a bad config shouldn't abort the rest of an overnight sweep).
-STOP_ON_ERROR = False
-
-# ----------------------------------------------------------------------
-# Runner
-# ----------------------------------------------------------------------
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
 # Exit code an experiment uses to signal "training diverged" (see
 # experiments/common/divergence.py). An expected sweep outcome — reported
-# separately and does NOT fail the batch.
+# separately from unexpected failures.
 DIVERGED_EXIT = 3
 
 EXPERIMENT_PACKAGES = {
@@ -189,70 +97,86 @@ def run_config(run: dict) -> dict:
         flat_optimizer_overrides=module.startswith(("experiments.pinns.", "experiments.operators.")),
     )
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("-n", "--dry-run", action="store_true",
-                    help="Print the commands that would run, then exit.")
-    args = ap.parse_args()
 
-    total = len(RUNS)
-    if not total:
-        raise SystemExit("RUNS is empty — nothing to do.")
+def config_id(config):
+    """Group seeds of one exact preset, excluding only seed and output path."""
+    settings = {k: v for k, v in config.items() if k not in ("seed", "runs_dir")}
+    encoded = json.dumps(settings, default=str, sort_keys=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
-    if args.dry_run:
-        for i, run in enumerate(RUNS, 1):
-            run_config(run)
-            path = Path("runs/sweeps/preview") / f"{i:04d}.py"
-            print(f"[{i}/{total}] {' '.join(build_cmd(run, path)[2:])}\n  {_run_summary(run)}")
-        return
 
+def plan(suite, experiments, optimizers, seeds):
+    names = EXPERIMENT_PACKAGES[suite] - {"generate_allen_cahn_reference"}
+    for name in experiments or sorted(names):
+        if name not in names:
+            raise ValueError(f"{name} is not a training experiment in {suite}")
+        module = importlib.import_module(experiment_module(name))
+        defaults = run_config({"experiment": name})
+        for optimizer in optimizers or defaults["optimizers"]:
+            for seed in seeds:
+                run = dict(experiment=name, optimizer=optimizer, seed=seed)
+                config = run_config(run)
+                module.parse_args(config)
+                method = optimizer
+                if optimizer == "soap+ssbroyden" and not config["optimizers"][optimizer]["soap_steps"]:
+                    method = "ssbroyden"
+                yield dict(**run, method=method, config_id=config_id(config)), config
+
+
+def execute(root, jobs):
     from experiments.common.config import write_config
 
-    config_dir = Path(REPO) / "runs" / "sweeps" / str(time.time_ns())
-    results = []  # (index, run, returncode, seconds)
-    sweep_t0 = time.time()
+    root.mkdir(parents=True, exist_ok=False)
+    manifest = []
+    for index, (entry, config) in enumerate(jobs, 1):
+        folder = root / f"{index:04d}"
+        config["runs_dir"] = str(folder / "runs")
+        path = write_config(folder / "config.py", config)
+        manifest.append(dict(**entry, config=str(path.relative_to(root)),
+                             snapshot_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                             steps=config["steps"], returncode=None))
+
+    def save():
+        temp = root / "manifest.tmp"
+        temp.write_text(json.dumps(manifest, indent=2) + "\n")
+        temp.replace(root / "manifest.json")
+
+    save()
+    print(f"Sweep directory {root}", flush=True)
+    for entry in manifest:
+        cmd = build_cmd(entry, root / entry["config"])
+        print(" ".join(cmd), flush=True)
+        entry["returncode"] = subprocess.call(cmd, cwd=REPO)
+        save()
+    return int(any(job["returncode"] not in (0, DIVERGED_EXIT) for job in manifest))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=["pinns", "operators"], default="pinns")
+    parser.add_argument("--experiments", nargs="+")
+    parser.add_argument("--optimizers", nargs="+")
+    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    parser.add_argument("--output", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true", help="Launch the validated sweep")
+    mode.add_argument("-n", "--dry-run", action="store_true", help="Preview only (default)")
+    args = parser.parse_args()
+    for values in (args.seeds, args.optimizers, args.experiments):
+        if values and len(values) != len(set(values)):
+            parser.error("Duplicate seeds, optimizers or experiments would repeat runs")
     try:
-        for i, run in enumerate(RUNS, 1):
-            config_path = write_config(config_dir / f"{i:04d}.py", run_config(run))
-            cmd = build_cmd(run, config_path)
-            pretty = " ".join(cmd[3:])  # drop python -u -m
-            print(f"\n{'='*70}\n[{i}/{total}] {pretty}\n{'='*70}", flush=True)
-            t0 = time.time()
-            rc = subprocess.call(cmd, cwd=REPO)
-            dt = time.time() - t0
-            results.append((i, run, rc, dt))
-            tag = ("ok" if rc == 0 else
-                   "DIVERGED" if rc == DIVERGED_EXIT else f"FAILED (exit {rc})")
-            print(f"[{i}/{total}] {tag} in {dt:.0f}s", flush=True)
-            if rc not in (0, DIVERGED_EXIT) and STOP_ON_ERROR:
-                print("STOP_ON_ERROR set — aborting the rest of the sweep.")
-                break
-    except KeyboardInterrupt:
-        print("\ninterrupted — stopping the sweep.", flush=True)
+        jobs = list(plan(args.suite, args.experiments, args.optimizers, args.seeds))
+    except ValueError as error:
+        parser.error(str(error))
+    for entry, _ in jobs:
+        print(entry["experiment"], entry["method"], "seed", entry["seed"], entry["config_id"][:12])
+    print(f"{len(jobs)} runs")
+    if args.execute:
+        root = args.output or Path(REPO) / "runs" / "sweeps" / str(time.time_ns())
+        return execute(root.resolve(), jobs)
+    return 0
 
-    # -- summary --
-    print(f"\n{'='*70}\nsweep summary ({time.time()-sweep_t0:.0f}s total)\n{'='*70}")
-    ran = len(results)
-    failed = [r for r in results if r[2] not in (0, DIVERGED_EXIT)]
-    div = [r for r in results if r[2] == DIVERGED_EXIT]
-    for i, run, rc, dt in results:
-        exp = run.get("experiment", "?")
-        tag = "ok  " if rc == 0 else ("DIV " if rc == DIVERGED_EXIT else "FAIL")
-        print(f"  [{i}/{total}] {tag}  {dt:6.0f}s  {exp}  {_run_summary(run)}")
-    if ran < total:
-        print(f"  ... {total - ran} run(s) not started (interrupted/aborted)")
-    parts = [f"{ran - len(failed) - len(div)} ok"]
-    if div:
-        parts.append(f"{len(div)} diverged")
-    if failed:
-        parts.append(f"{len(failed)} FAILED")
-    print(f"\n{', '.join(parts)}  (of {ran} run)")
-    if failed:   # divergence is an expected outcome; only real crashes fail the batch
-        sys.exit(1)
-
-def _run_summary(run: dict) -> str:
-    """Compact one-line view of a run's key hyperparameters (sans experiment)."""
-    return " ".join(f"{k}={v}" for k, v in run.items() if k != "experiment")
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

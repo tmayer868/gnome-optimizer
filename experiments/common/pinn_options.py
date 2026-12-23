@@ -1,5 +1,6 @@
 """Common optimizer, embedding, and sampling options for PINN runners."""
 
+import json
 import math
 from functools import wraps
 
@@ -10,7 +11,7 @@ from experiments.common.embedding_layers import (
     ConcatEmbedding, PeriodicEmbedding, TrainableFourierEmbedding,
 )
 from experiments.baselines.ssbroyden import (
-    build_soap_phase, build_ssbroyden_phase, validate_ssbroyden,
+    build_ssbroyden_phase, validate_ssbroyden,
 )
 
 
@@ -19,9 +20,7 @@ def preserve_default_dtype(train):
     @wraps(train)
     def wrapped(args):
         previous = torch.get_default_dtype()
-        requested = (getattr(args, "float64", False)
-                     or getattr(args, "dtype", "float32") == "float64"
-                     or getattr(args, "float64_after", None) == 0)
+        requested = args.dtype == "float64" or getattr(args, "float64_after", None) == 0
         torch.set_default_dtype(torch.float64 if requested else torch.float32)
         try:
             return train(args)
@@ -51,6 +50,14 @@ def build_embedding(name, n_inputs, *, spatial_dims, length=1.0,
 
 
 def validate_options(args):
+    if args.dtype == "float64" and getattr(args, "float64_after", None) is not None:
+        raise ValueError("float64_after requires dtype='float32'")
+    if args.precondition_frequency < 1:
+        raise ValueError("precondition_frequency must be positive")
+    if args.shampoo_beta is not None and not 0 <= args.shampoo_beta < 1:
+        raise ValueError("shampoo_beta must be in [0, 1)")
+    if args.log_every < 0:
+        raise ValueError("log_every must be nonnegative")
     if args.steps < 1:
         raise ValueError("steps must be positive")
     if hasattr(args, "init_bound") and (not math.isfinite(args.init_bound) or args.init_bound <= 0):
@@ -82,11 +89,19 @@ def sampling_settings(args):
     return after, sampling
 
 
+def should_validate(args, completed_steps):
+    """Evaluate on schedule, at the SOAP handoff and after the last update."""
+    return (completed_steps == args.steps
+            or (args.optimizer == "soap+ssbroyden" and completed_steps == args.soap_steps)
+            or (args.log_every > 0 and completed_steps % args.log_every == 0))
+
+
 class BatchSampler:
     """Keep the complete training objective fixed once its freeze step arrives."""
 
     def __init__(self, args, draw):
         self.fixed_from_step, self.sampling = sampling_settings(args)
+        self.soap_steps = args.soap_steps if args.optimizer == "soap+ssbroyden" else None
         self.draw = draw
         self.fixed_batch = None
 
@@ -130,22 +145,19 @@ def subsample_txc(batch, n_pde, n_ic, n_bc):
 
 def metadata(args):
     after, sampling = sampling_settings(args)
-    return dict(embedding=args.embedding, embed_dim=args.embed_dim,
+    method = args.optimizer
+    if method == "soap+ssbroyden" and args.soap_steps == 0:
+        method = "ssbroyden"
+    return dict(method=method, config=json.loads(json.dumps(vars(args), default=str)),
+                partition_residuals=args.optimizer == "gnome" and args.partition_residuals,
+                embedding=args.embedding, embed_dim=args.embed_dim,
                 embed_scale=args.embed_scale, fix_after=args.fix_after,
                 fixed_dataset=args.fixed_dataset,
                 fixed_from_step=after, sampling=sampling)
 
 
-def phase_metrics(args, step):
-    if args.optimizer != "soap+ssbroyden":
-        return {}
-    return {"phase": "soap" if step < args.soap_steps else "ssbroyden"}
-
-
-def refinement_step(opt, model, batch, residual_fn):
-    def closure():
-        opt.zero_grad()
-        loss = residual_fn(model, batch).square().mean()
-        loss.backward()
-        return loss
-    return opt.step(closure)
+def weighted_loss(terms, weights):
+    """Combine block MSEs in stacking order, skipping inactive trailing BCs."""
+    if weights is None:
+        return sum(terms.values())
+    return sum(w * mse for w, mse in zip(weights, terms.values()))
