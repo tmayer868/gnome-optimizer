@@ -43,7 +43,10 @@ def tiny_args(optimizer="adamw", *extra):
 
 
 def test_defaults_and_schedule_match_reference():
-    args = bench.parse_args(config_overrides(bench, ["--optimizer", "muon"]))
+    args = bench.parse_args(dict(
+        bench.REFERENCE, optimizer="muon", preset="benchmark", steps=None, lr=None,
+        weight_decay=None, beta1=None, beta2=None, eps=None, lr_schedule="linear",
+    ))
     assert all(getattr(args, key) == value for key, value in bench.REFERENCE.items())
     assert (args.steps, args.lr, args.weight_decay) == (3250, 0.025, 0.05)
     assert (args.beta1, args.beta2, args.eps) == (0.8, 0.95, 1e-10)
@@ -53,6 +56,15 @@ def test_defaults_and_schedule_match_reference():
     for step in (0, 974, 975, 2000, 3249):
         expected = 1 if step / 3250 < 0.3 else (1 - step / 3250) / 0.7
         assert bench.schedule_multiplier(step, 3250, 0.7) == pytest.approx(expected)
+
+
+def test_polynomial_schedule_stays_real_through_last_step():
+    def multiplier(step, steps=7):
+        return bench.schedule_multiplier(step, steps, 0, 2 if steps > 1 else 0,
+                                         lr_schedule="polynomial", min_lr_frac=0.1)
+    assert multiplier(1) == 1
+    assert multiplier(3) == pytest.approx(0.1 + 0.9 * 0.6 ** 1.2)
+    assert multiplier(6) == multiplier(0, 1) == 0.1
 
 
 @pytest.mark.parametrize("floor", [0.0, 0.1, 1.0])

@@ -75,6 +75,8 @@ def parse_args(argv=None):
         p.error("val-every must be positive")
     if not 0 <= args.warmup_steps < args.steps or not 0 <= args.cooldown_frac <= 1:
         p.error("require 0 <= warmup-steps < steps and 0 <= cooldown-frac <= 1")
+    if args.lr_schedule == "polynomial" and args.lr_pow <= 0:
+        p.error("lr_pow must be positive")
     if not 0 <= args.min_lr_frac <= 1:
         p.error("min-lr-frac must be in [0, 1]")
     for name in ("beta1", "beta2", "shampoo_beta", "muon_momentum"):
@@ -125,22 +127,20 @@ def schedule_multiplier(step, steps, cooldown_frac, warmup_steps=0, *,
                         lr_schedule="linear", min_lr_frac=0.1, power=1.2):
     """Multiplier for a zero-indexed optimizer step.
 
-    Warmup reaches 1 on its last update. Cosine then decays over all remaining
+    Warmup reaches 1 on its last update. Cosine and polynomial decay use the remaining
     updates, reaching min_lr_frac on the final update (steps - 1). Without
     warmup it starts at 1; a single-update cosine run uses the final floor.
     The reference linear cooldown retains its original indexing and behavior.
     """
     if step < warmup_steps:
         return (step + 1) / warmup_steps
-    if lr_schedule == "cosine":
+    if lr_schedule in ("cosine", "polynomial"):
         peak_step = max(warmup_steps - 1, 0)
         decay_steps = steps - 1 - peak_step
         progress = min(1.0, max(0.0, (step - peak_step) / decay_steps)) if decay_steps > 0 else 1.0
+        if lr_schedule == "polynomial":
+            return min_lr_frac + (1 - min_lr_frac) * (1 - progress) ** power
         return min_lr_frac + 0.5 * (1 - min_lr_frac) * (1 + math.cos(math.pi * progress))
-    elif lr_schedule == "polynomial":
-        peak_step = max(warmup_steps - 1, 0)
-        decay_steps = steps - 1 - peak_step
-        return (1.0 - min_lr_frac) * (1 - (step + 1) / decay_steps) ** power + min_lr_frac
     if cooldown_frac == 0:
         return 1.0
     return min(1.0, (1 - step / steps) / cooldown_frac)

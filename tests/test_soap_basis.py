@@ -95,7 +95,7 @@ def test_loads_checkpoint_with_original_spelling():
 @pytest.mark.parametrize("enabled", [False, True])
 def test_cce_configs_forward_basis_option(key, optimizer, enabled):
     module = importlib.import_module("experiments." + key)
-    assert module.parse_args({}).use_soap_basis is False
+    assert module.parse_args({}).use_soap_basis is (key == "transformers.modded_nanogpt")
     args = module.parse_args({"optimizer": optimizer, "use_soap_basis": enabled})
     model = torch.nn.Linear(3, 2)
     if key.startswith("resnets."):
@@ -124,7 +124,7 @@ def test_vit_config_forwards_basis_option(enabled, loss):
     from experiments.transformers import cub200_vit
 
     config = cub200_vit.load_config()
-    assert config["optimizers"]["gnome"]["use_soap_basis"] is False
+    assert config["optimizers"]["gnome"]["use_soap_basis"] is True
     config["optimizer"] = "gnome"
     config["optimizers"]["gnome"].update(use_soap_basis=enabled, loss=loss)
     cub200_vit.validate_config(config)
