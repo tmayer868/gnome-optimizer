@@ -48,6 +48,8 @@ def parse_args(argv=None):
             setattr(args, key, 256 if args.synthetic and key == "vocab_size" else value)
     if args.steps is None:
         args.steps = 3250 if args.preset == "benchmark" else 5
+    if args.aux_batch_size is None and args.seq_len > 0:
+        args.aux_batch_size = min(5, args.batch_tokens // args.seq_len)
     if args.lr is None:
         args.lr = {"muon": 0.025, "adamw": 0.0015, "soap": 0.003}.get(args.optimizer, 0.001)
     if args.weight_decay is None:

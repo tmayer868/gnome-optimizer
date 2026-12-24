@@ -22,18 +22,20 @@ CONFIG = {
     # Keep embedding weights/optimizer state in FP32 while retaining the chosen compute dtype
     'fp32_embedding': True,
     'seed': 0,
-    'steps': 6_000,
+    # None uses the selected preset. Track 3 runs 3,250 steps with 12 layers,
+    # width 768, six 128-wide heads and 512 sequences of 1,024 tokens per step.
+    'steps': None,
     'vocab_size': None,
-    'n_layer': 6,
-    'n_embd': 384,
-    'head_dim': 64,
-    'seq_len': 256,
-    'batch_tokens': 32_000,
+    'n_layer': None,
+    'n_embd': None,
+    'head_dim': None,
+    'seq_len': None,
+    'batch_tokens': None,
     'val_tokens': None,
     # Sequences per forward; global batch is unchanged
     'microbatch_size': 16,
-    # Gnome curvature sequences sampled from the main batch
-    'aux_batch_size': 5,
+    # Gnome samples five curvature sequences, or the full batch if smaller.
+    'aux_batch_size': None,
     # Gnome/SOAP/AdamW LR, or Muon hidden-matrix LR
     'lr': 2e-3,
     'weight_decay': None,
@@ -67,7 +69,7 @@ CONFIG = {
     # Final fraction with linear LR decay; ignored for lr_schedule cosine
     'cooldown_frac': 0.7,
     # Default: 125, then 25 during the final 10%
-    'val_every': 6_000,
+    'val_every': None,
     'log_every': 10,
     'data_dir': 'experiments/data/fineweb10B',
     # Opt-in download: N training shards, about 200 MB each

@@ -44,7 +44,7 @@ def tiny_args(optimizer="adamw", *extra):
 
 def test_defaults_and_schedule_match_reference():
     args = bench.parse_args(dict(
-        bench.REFERENCE, optimizer="muon", preset="benchmark", steps=None, lr=None,
+        optimizer="muon", lr=None,
         weight_decay=None, beta1=None, beta2=None, eps=None, lr_schedule="linear",
     ))
     assert all(getattr(args, key) == value for key, value in bench.REFERENCE.items())
