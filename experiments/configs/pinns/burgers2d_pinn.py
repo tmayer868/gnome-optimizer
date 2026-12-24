@@ -9,7 +9,7 @@ CONFIG = {
     'optimizer': 'soap+ssbroyden',
     'seed': 0,
     # Paper protocol is 20000 (NG / quasi-Newton) or 21001 (SOAP); see Table 9.
-    'steps': 100000,
+    'steps': 30000,
     # Interior collocation points per step. The paper does not state this for the 2D viscous
     # case, so the default is inherited from burgers_pinn. The front is only 2nu=0.008 thick, so
     # this is the knob most likely to set the accuracy floor — sweep it first.
@@ -17,7 +17,7 @@ CONFIG = {
     # Initial-condition points per step (t=0).
     'n_ic': 200,
     # Boundary points per step, spread over all four spatial faces of the unit square.
-    'n_bc': 200,
+    'n_bc': 1200,
     # Reuse one training batch. SS-Broyden always freezes it by the handoff.
     'fixed_dataset': False,
     # Freeze after N warm-start iterations; None freezes only at the hybrid handoff.

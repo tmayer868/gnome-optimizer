@@ -22,7 +22,7 @@ CONFIG = {
     'image_size': 224,
     'epochs': 100,
     'batch_size': 32,
-    'aux_batch_size': 10,
+    'aux_batch_size': 5,
     # DataLoader workers; increase on GPU hosts.
     'workers': 0,
     # Choices: 'auto', 'cpu', 'mps', 'cuda'.
@@ -31,7 +31,7 @@ CONFIG = {
     'weight_decay': 0.01,
     'beta1': 0.95,
     'beta2': 0.95,
-    'eps': 1e-12,
+    'eps': 1e-20,
     # Gnome RMS update bound before LR scaling; 0 disables.
     'trust_region': 1.0,
     # Choices: 'none', 'greedy', 'spatial', 'patch'.

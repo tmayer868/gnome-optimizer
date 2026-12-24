@@ -17,11 +17,11 @@ CONFIG = {
     'trust_region': 1.0,
     # Gnome curvature-damping epsilon in m̂/(v̂+eps): larger -> more gradient-descent-like,
     # smaller -> fuller Newton step. Gnome only; SOAP/AdamW keep their fixed eps=1e-8.
-    'eps': 1e-6,
+    'eps': 1e-20,
     # First-moment (momentum) EMA for Gnome and SOAP.
-    'beta1': 0.9,
+    'beta1': 0.95,
     # Second-moment / preconditioner EMA (also shampoo_beta) for Gnome and SOAP.
-    'beta2': 0.99,
+    'beta2': 0.95,
     'weight_decay': 0.0,
     # Gnome/SOAP convolution-factor grouping: 'none'=[O][I][H][W], 'greedy'=size-bounded greedy
     # merging, 'spatial'=[O][I][HW], or 'patch'=[O][IHW]. Ignored by AdamW. Choices: 'none',
@@ -35,7 +35,7 @@ CONFIG = {
     'warmup_steps': 100,
     # Final-LR fraction for the SOAP/AdamW cosine decay: 0.0 decays to zero (default), 1.0
     # disables decay. Gnome (MSE) never decays regardless.
-    'cosine_decay': 1.0,
+    'cosine_decay': .10,
     # Print a running-mean train loss every N steps within an epoch (0 disables). Per-step train
     # loss is logged to the artifact regardless.
     'log_every': 50,

@@ -5,7 +5,7 @@ None keeps an existing automatic/default-dependent setting where supported.
 
 CONFIG = {
     # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
-    'optimizer': 'soap+ssbroyden',
+    'optimizer': 'gnome',
     # Convection speed. THE knob for this benchmark: the PDE is trivial at every value, but
     # first-order optimizers start failing around 20 and are comprehensively broken by 30-40. The
     # published comparison numbers in the module docstring are for 30-40. Sweep it to draw the
@@ -14,13 +14,13 @@ CONFIG = {
     # Network. Defaults to the plain MLP, which is what the published failure results use —
     # switching to 'modified' changes the architecture as well as the optimizer and muddies the
     # comparison. Choices: 'mlp', 'modified', 'fused', 'fused-modified'.
-    'arch': 'mlp',
+    'arch': 'fused',
     # Initialization bound multiplier (including biases); FusedLinear defaults to 1.
     'init_bound': 1.0,
     # arch fused / fused-modified only: consecutive hidden layers per parameter tensor. 1 = one
     # tensor per layer, the control every larger value is compared against. 0 (default) fuses the
     # whole stack.
-    'fuse_every': 0,
+    'fuse_every': 2,
     'seed': 0,
     'steps': 250000,
     'n_pde': 6_000,
@@ -35,13 +35,13 @@ CONFIG = {
     # fixed_dataset freezes from step 0; SS-Broyden freezes by its handoff.
     'fix_after': None,
     # Network width. Default 50 follows Krishnapriyan.
-    'hidden': 55,
-    'depth': 6,
+    'hidden': 96,
+    'depth': 7,
     'dtype': 'float64',
     'diagnostics_every': 0,
     # Comma-separated parameter indices to log.
     'diagnostics_params': None,
-    'log_every': 10,
+    'log_every': 200,
     'runs_dir': 'runs',
     'quiet': False,
     # Each optimizer keeps its own hyperparameters and learning-rate schedule.
@@ -68,8 +68,8 @@ CONFIG = {
             'basis_transport': 'overlap',
             'partition_residuals': False,
             'aux_frac': 0.1,
-            'lr': 0.007,
-            'trust_region': 0.05,
+            'lr': 0.02,
+            'trust_region': 0.007,
             'eps': 1e-20,
             'beta1': 0.95,
             'beta2': 0.99,
@@ -83,10 +83,10 @@ CONFIG = {
             'beta1': 0.99,
             'beta2': 0.999,
             'weight_decay': 0.0,
-            'lr': 0.003,
+            'lr': 0.001,
             'warmup_steps': 0,
             'cosine_decay': 0.0,
-            'soap_steps': 0,
+            'soap_steps': 15_000,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
         },

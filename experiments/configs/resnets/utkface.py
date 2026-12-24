@@ -5,11 +5,11 @@ None keeps an existing automatic/default-dependent setting where supported.
 
 CONFIG = {
     # Choices: 'gnome', 'soap', 'adamw'.
-    'optimizer': 'gnome',
+    'optimizer': 'soap',
     'seed': 0,
     'epochs': 30,
     'batch_size': 128,
-    'lr': 0.001,
+    'lr': 7e-4,
     # Gnome per-coordinate update bound: lambda is set to the smallest value with
     # max|m̂/(v̂+lambda)| <= this, so no coordinate moves more than lr*trust_region in a step.
     # Larger -> weaker bound -> longer steps. 0 disables it, falling back to plain m̂/(v̂+eps)
@@ -17,11 +17,11 @@ CONFIG = {
     'trust_region': 1.0,
     # Gnome curvature-damping epsilon in m̂/(v̂+eps): larger -> more gradient-descent-like,
     # smaller -> fuller Newton step. Gnome only; SOAP/AdamW keep their fixed eps=1e-8.
-    'eps': 1e-12,
+    'eps': 1e-20,
     # First-moment (momentum) EMA for Gnome and SOAP.
-    'beta1': 0.9,
+    'beta1': 0.95,
     # Second-moment / preconditioner EMA (also shampoo_beta) for Gnome and SOAP.
-    'beta2': 0.99,
+    'beta2': 0.95,
     'weight_decay': 0.0,
     # Gnome/SOAP convolution-factor grouping: 'none'=[O][I][H][W], 'greedy'=size-bounded greedy
     # merging, 'spatial'=[O][I][HW], or 'patch'=[O][IHW]. Ignored by AdamW. Choices: 'none',
@@ -40,7 +40,7 @@ CONFIG = {
     'warmup_steps': 100,
     # Final-LR fraction for the SOAP/AdamW cosine decay: 0.0 decays to zero (default), 1.0
     # disables decay. Gnome (MSE) never decays regardless.
-    'cosine_decay': 1.0,
+    'cosine_decay': .10,
     # Disable train-time augmentation (on by default).
     'augment': True,
     'aug_max_rotation_deg': 10.0,
