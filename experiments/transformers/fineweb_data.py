@@ -7,6 +7,7 @@ import torch
 
 DATASET_REPO = "kjj0/fineweb10B-gpt2"
 HEADER_BYTES = 256 * 4
+MAX_TRAIN_SHARDS = 103
 
 
 def shard_info(path):
@@ -20,6 +21,11 @@ def shard_info(path):
     return count
 
 
+def _capacity(tokens, batch_tokens):
+    # Upstream advances shards when pos + batch + 1 >= len(tokens).
+    return max(0, (tokens - 2) // batch_tokens)
+
+
 class TokenStream:
     """Sequential shard traversal matching upstream's boundary/tail behavior.
 
@@ -30,16 +36,16 @@ class TokenStream:
     def __init__(self, pattern, batch_tokens, seq_len, vocab_size=50304):
         import glob
 
-        self.files = [Path(p) for p in sorted(glob.glob(str(pattern)))]
+        paths = sorted(glob.glob(str(pattern))) if isinstance(pattern, (str, Path)) else pattern
+        self.files = [Path(p) for p in paths]
         if not self.files:
-            raise FileNotFoundError(f"No FineWeb shards match {pattern}; use --download-shards N")
+            raise FileNotFoundError(f"No FineWeb shards match {pattern}; set download_shards=None to fetch them")
         self.counts = [shard_info(p) for p in self.files]
         if batch_tokens <= 0 or seq_len <= 0 or batch_tokens % seq_len:
             raise ValueError("batch_tokens must be a positive multiple of seq_len")
         self.batch_tokens, self.seq_len = batch_tokens, seq_len
         self.vocab_size = vocab_size
-        # Upstream advances shards when pos + batch + 1 >= len(tokens).
-        self.capacity = sum(max(0, (n - 2) // batch_tokens) for n in self.counts)
+        self.capacity = sum(_capacity(n, batch_tokens) for n in self.counts)
         self.reset()
 
     def reset(self):
@@ -65,20 +71,36 @@ class TokenStream:
         raise RuntimeError("FineWeb training shards exhausted; download more shards")
 
 
-def download_shards(directory, count):
-    """Explicit opt-in download of N training shards plus the validation shard."""
-    if not 1 <= count <= 103:
-        raise ValueError("download-shards must be between 1 and 103")
-    from huggingface_hub import hf_hub_download
+def _ensure_shard(path):
+    if not path.exists():
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as exc:
+            raise ImportError(f"Missing {path.name}. Install huggingface-hub or run with "
+                              "uv run --extra nanogpt to download FineWeb.") from exc
+        print(f"[FineWeb] Downloading {path.name}", flush=True)
+        hf_hub_download(repo_id=DATASET_REPO, repo_type="dataset", filename=path.name,
+                        local_dir=str(path.parent))
+    return shard_info(path)
 
+
+def prepare_shards(directory, *, steps, batch_tokens, val_tokens, min_shards=1):
+    """Ensure a contiguous prefix of official shards covers the run, including dropped tails."""
     directory = Path(directory)
-    names = ["fineweb_val_000000.bin"] + [f"fineweb_train_{i:06d}.bin" for i in range(1, count + 1)]
-    for name in names:
-        path = directory / name
-        if not path.exists():
-            hf_hub_download(repo_id=DATASET_REPO, repo_type="dataset", filename=name,
-                            local_dir=str(directory))
-        shard_info(path)
+    validation = directory / "fineweb_val_000000.bin"
+    if not _capacity(_ensure_shard(validation), val_tokens):
+        raise ValueError(f"FineWeb validation shard cannot supply {val_tokens} validation tokens")
+
+    training = []
+    capacity = 0
+    for index in range(1, MAX_TRAIN_SHARDS + 1):
+        path = directory / f"fineweb_train_{index:06d}.bin"
+        capacity += _capacity(_ensure_shard(path), batch_tokens)
+        training.append(path)
+        if index >= min_shards and capacity >= steps:
+            return training, [validation]
+    raise ValueError(f"Only {capacity} complete training batches available for {steps} steps "
+                     f"across all {MAX_TRAIN_SHARDS} FineWeb shards")
 
 
 class SyntheticStream:

@@ -130,15 +130,28 @@ configuration from the benchmark. They verify code paths, not benchmark quality.
 For a local run with real data:
 
 ```bash
-# Edit experiments/configs/transformers/modded_nanogpt.py: preset='dev', download_shards=1, microbatch_size=1, steps=20
+# Edit experiments/configs/transformers/modded_nanogpt.py: preset='dev', microbatch_size=1, steps=20
 uv run --extra nanogpt -m experiments.transformers.modded_nanogpt
 ```
 
-That download includes one training shard and one validation shard (about
-200 MB each). Downloads require an explicit flag; existing shards are checked
-for a valid header and expected byte count. Data defaults to the git-ignored
-`experiments/data/fineweb10B/` directory. Header/size checks do not independently
-authenticate custom data: use the official downloader for comparisons.
+## FineWeb cache
+
+By default (`download_shards=None`), the runner downloads missing files into
+`experiments/data/fineweb10B/` before training. It checks the validation shard
+and walks training shards in order, counting complete batches after dropping
+each shard's tail. The example above needs one training shard and one validation
+shard. The default 3,250-step benchmark needs 18 training shards plus validation
+(about 3.8 GB total). A complete cache works offline without Hugging Face Hub.
+
+- Set `data_dir` to reuse an existing cache, including a persistent directory on Colab.
+- Set `download_only=True` to populate the cache and exit. Reset it to `False` to train.
+- Set `download_shards=N` (1–103) to fetch exactly N training shards plus validation
+  in download-only mode. During training N is a minimum.
+- Set `download_shards=0` to disable downloads and use local files matching
+  `fineweb_train_*.bin` and `fineweb_val_*.bin`. Synthetic runs always stay offline.
+
+The runner checks headers and byte counts. It reports malformed files without
+overwriting them. These checks cannot authenticate custom data.
 
 ## Thunder Compute run
 
@@ -151,10 +164,6 @@ memory. Gnome/SOAP also store curvature factors and rotated states.
 
 ```bash
 uv sync --extra nanogpt
-
-# Cache 20 training shards (2B tokens) and the validation shard.
-# Edit experiments/configs/transformers/modded_nanogpt.py: download_shards=20, download_only=True
-uv run --extra nanogpt -m experiments.transformers.modded_nanogpt
 
 # Muon reference optimizer settings and initialization.
 # Edit experiments/configs/transformers/modded_nanogpt.py: optimizer='muon', steps=3250, microbatch_size=4, seed=0, save_checkpoint=True
@@ -173,9 +182,7 @@ tokens and the objective, although floating-point accumulation order can affect
 numerical results. There is no claim of bitwise identity across devices.
 
 Use multiple seeds and the same preselected step budget when assessing target
-attainment. Longer runs may need more shards; request them with
-`download_shards=N` (up to 103). An existing upstream cache can be used with
-`data_dir=/path/to/fineweb10B`.
+attainment. Longer runs automatically fetch additional shards as needed.
 
 ## Learning-rate schedules
 

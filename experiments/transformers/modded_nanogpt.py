@@ -2,7 +2,7 @@
 
     # Edit experiments/configs/transformers/modded_nanogpt.py: preset='dev', synthetic=True
     uv run -m experiments.transformers.modded_nanogpt
-    # Edit experiments/configs/transformers/modded_nanogpt.py: optimizer='muon', download_shards=20
+    # Real data: missing FineWeb shards download automatically.
     uv run -m experiments.transformers.modded_nanogpt
 
 See docs/modded_nanogpt.md for the reference protocol and Gnome's extra-pass
@@ -27,7 +27,9 @@ import torch.nn.functional as F
 
 from experiments.baselines import SOAP
 from experiments.common import DIVERGED_EXIT, RunLogger, diverged, pick_device
-from experiments.transformers.fineweb_data import DATASET_REPO, SyntheticStream, TokenStream, download_shards
+from experiments.transformers.fineweb_data import (
+    DATASET_REPO, MAX_TRAIN_SHARDS, SyntheticStream, TokenStream, prepare_shards,
+)
 from experiments.transformers.modded_nanogpt_model import GPT, Muon, UPSTREAM_REVISION
 from gnome import Gnome
 
@@ -90,11 +92,11 @@ def parse_args(argv=None):
             p.error(f"{name} must be finite and nonnegative")
     if args.eps == 0:
         p.error("eps must be positive")
-    if not 0 <= args.download_shards <= 103:
-        p.error("download-shards must be between 0 and 103")
-    if args.download_only and not args.download_shards:
-        p.error("download-only requires --download-shards N")
-    if args.synthetic and (args.preset != "dev" or args.download_shards):
+    if args.download_shards is not None and not 0 <= args.download_shards <= MAX_TRAIN_SHARDS:
+        p.error(f"download_shards must be None or between 0 and {MAX_TRAIN_SHARDS}")
+    if args.download_only and args.download_shards == 0:
+        p.error("download_only requires downloads to be enabled")
+    if args.synthetic and (args.preset != "dev" or args.download_shards or args.download_only):
         p.error("synthetic data requires --preset dev and cannot be combined with downloads")
     if int(os.environ.get("WORLD_SIZE", "1")) > 1:
         p.error("This runner uses one device with accumulation; launch with python, not multi-rank torchrun")
@@ -259,10 +261,19 @@ def source_bundle(path):
     return hashes
 
 
+def data_sources(args):
+    if args.download_shards == 0:
+        return args.data_dir / "fineweb_train_*.bin", args.data_dir / "fineweb_val_*.bin"
+    # An explicit download-only count can prefetch less than a full run.
+    return prepare_shards(
+        args.data_dir, steps=0 if args.download_only and args.download_shards else args.steps,
+        batch_tokens=args.batch_tokens, val_tokens=args.val_tokens, min_shards=args.download_shards or 1,
+    )
+
+
 def run(args):
-    if args.download_shards:
-        download_shards(args.data_dir, args.download_shards)
     if args.download_only:
+        data_sources(args)
         return None
     device = select_device(args.device)
     dtype = select_dtype(args.dtype, device)
@@ -275,13 +286,12 @@ def run(args):
         train = SyntheticStream(args.batch_tokens, args.seq_len, args.vocab_size, args.seed + 1)
         validation = SyntheticStream(args.val_tokens, args.seq_len, args.vocab_size, args.seed + 2)
     else:
-        train = TokenStream(args.data_dir / "fineweb_train_*.bin", args.batch_tokens,
-                            args.seq_len, args.vocab_size)
-        validation = TokenStream(args.data_dir / "fineweb_val_*.bin", args.val_tokens,
-                                 args.seq_len, args.vocab_size)
+        train_files, val_files = data_sources(args)
+        train = TokenStream(train_files, args.batch_tokens, args.seq_len, args.vocab_size)
+        validation = TokenStream(val_files, args.val_tokens, args.seq_len, args.vocab_size)
     if train.capacity < args.steps:
         raise ValueError(f"Only {train.capacity} complete training batches available for {args.steps} steps; "
-                         "download more shards (training never wraps)")
+                         "set download_shards=None to fetch missing shards (training never wraps)")
     val_batch = validation.next_batch()  # fixed first 10,485,760 tokens in benchmark mode
     model = GPT(args.vocab_size, args.n_layer, args.n_embd, args.head_dim, dtype,
                 head_init_std=args.head_init_std, fp32_embedding=args.fp32_embedding).to(device)

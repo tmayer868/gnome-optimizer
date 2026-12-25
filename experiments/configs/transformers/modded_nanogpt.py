@@ -72,8 +72,9 @@ CONFIG = {
     'val_every': None,
     'log_every': 10,
     'data_dir': 'experiments/data/fineweb10B',
-    # Opt-in download: N training shards, about 200 MB each
-    'download_shards': 0,
+    # None fetches missing shards for this run, 0 is offline, N prefetches at least N.
+    # Each shard is about 200 MB. Set download_only to populate the cache and exit.
+    'download_shards': None,
     'download_only': False,
     # Offline development check, requires preset dev
     'synthetic': False,
