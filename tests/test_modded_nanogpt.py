@@ -5,6 +5,8 @@ from copy import deepcopy
 import json
 import math
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,7 +14,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from experiments.transformers import modded_nanogpt as bench
+from experiments.transformers import fineweb_data, modded_nanogpt as bench
 from experiments.transformers.fineweb_data import TokenStream, shard_info
 from experiments.transformers.modded_nanogpt_model import GPT
 
@@ -370,8 +372,66 @@ def test_real_shard_run_and_exhaustion_preflight(tmp_path):
     args.synthetic = False
     assert bench.run(args).is_file()
     args.steps = 5
+    args.download_shards = 0
     with pytest.raises(ValueError, match="Only 4 complete"):
         bench.run(args)
+
+
+@pytest.fixture
+def downloads(monkeypatch):
+    calls = []
+
+    def download(*, repo_id, repo_type, filename, local_dir):
+        assert (repo_id, repo_type) == (fineweb_data.DATASET_REPO, "dataset")
+        calls.append(filename)
+        path = Path(local_dir) / filename
+        assert not path.exists()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # 41 tokens yield only one 20-token batch due to the upstream >= rule.
+        write_shard(path, np.arange(41) % 32)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(hf_hub_download=download))
+    return calls
+
+
+def test_auto_download_and_cache_reuse(tmp_path, downloads, monkeypatch):
+    args = tiny_args("adamw", "--data-dir", str(tmp_path / "cache"), "--runs-dir", str(tmp_path))
+    args.synthetic = False
+    assert args.download_shards is None
+    assert bench.run(args).is_file()
+    assert downloads == ["fineweb_val_000000.bin", "fineweb_train_000001.bin",
+                         "fineweb_train_000002.bin", "fineweb_train_000003.bin"]
+    downloads.clear()
+    (args.data_dir / "fineweb_train_000002.bin").unlink()
+    assert bench.run(args).is_file()
+    assert downloads == ["fineweb_train_000002.bin"]
+    # A complete cache must work without the optional dependency.
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+    assert bench.run(args).is_file()
+
+
+def test_download_only_explicit_then_auto(tmp_path, downloads):
+    args = bench.parse_args(dict(data_dir=tmp_path, download_only=True, download_shards=1,
+                                 batch_tokens=20, val_tokens=28, seq_len=4, steps=3))
+    assert bench.run(args) is None
+    assert downloads == ["fineweb_val_000000.bin", "fineweb_train_000001.bin"]
+    downloads.clear()
+    args.download_shards = None
+    assert bench.run(args) is None
+    assert downloads == ["fineweb_train_000002.bin", "fineweb_train_000003.bin"]
+
+
+def test_auto_download_checks_limits_and_cached_headers(tmp_path, downloads, monkeypatch):
+    monkeypatch.setattr(fineweb_data, "MAX_TRAIN_SHARDS", 2)
+    args = bench.parse_args(dict(data_dir=tmp_path, download_only=True, batch_tokens=20,
+                                 val_tokens=28, seq_len=4, steps=3))
+    with pytest.raises(ValueError, match="Only 2 complete"):
+        bench.run(args)
+    assert len(downloads) == 3
+    (tmp_path / "fineweb_train_000001.bin").write_bytes(b"invalid")
+    with pytest.raises(ValueError, match="header"):
+        bench.run(args)
+    assert len(downloads) == 3
 
 
 def test_device_selection(monkeypatch):
@@ -395,7 +455,8 @@ def test_device_selection(monkeypatch):
 @pytest.mark.parametrize("argv", [
     ["--batch-tokens", "13"], ["--seq-len", "0"], ["--synthetic"],
     ["--head-dim", "127"], ["--steps", "0"], ["--val-every", "0"],
-    ["--microbatch-size", "0"], ["--download-only"], ["--download-shards", "104"],
+    ["--microbatch-size", "0"], ["--download-only", "--download-shards", "0"],
+    ["--preset", "dev", "--synthetic", "--download-only"], ["--download-shards", "104"],
     ["--beta1", "nan"], ["--lr", "inf"], ["--cooldown-frac", "1.1"],
     ["--head-init-std", "-0.02"], ["--head-init-std", "nan"],
     ["--min-lr-frac", "-0.1"], ["--min-lr-frac", "1.1"],
