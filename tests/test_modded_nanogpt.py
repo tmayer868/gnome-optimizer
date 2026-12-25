@@ -245,11 +245,13 @@ def test_gnome_h_updates_hidden_weights_preserving_each_norm(optimizer):
     args = tiny_args(optimizer, "--initialization", "soap_h", "--hyperball")
     model = GPT(32, 1, 16, 8, initialization=args.initialization)
     opts = bench.build_optimizers(model, args, torch.device("cpu"))
-    hidden, other = opts[0].param_groups
+    adamw, gnome = opts
+    hidden, = gnome.param_groups
     assert hidden["hyperball"] and hidden["weight_decay"] == 0
     assert hidden["lr"] == args.hyperball_lr
-    assert not other["hyperball"] and other["weight_decay"] == args.weight_decay
-    assert other["lr"] == args.lr
+    assert isinstance(adamw, torch.optim.AdamW)
+    assert [g["params"] for g in adamw.param_groups] == [
+        [model.embed.weight], [model.proj.weight], [p for p in model.parameters() if p.ndim < 2]]
     assert set(hidden["params"]) == {p for p in model.blocks.parameters() if p.ndim == 2}
     before = {p: p.detach().clone() for p in hidden["params"]}
     for _ in range(5):
@@ -262,24 +264,76 @@ def test_gnome_h_updates_hidden_weights_preserving_each_norm(optimizer):
     assert torch.count_nonzero(model.proj.weight) > 0
 
 
-def test_gnome_h_config_logs_and_schedule(tmp_path):
+def test_gnome_h_matches_soaph_run1_schedule_and_groups():
     config = Path(bench.__file__).parents[1] / "configs/transformers/modded_nanogpt_gnome_h.py"
     args = bench.parse_args(["--config", str(config)])
     assert args.hyperball and args.initialization == "soap_h" and args.hyperball_lr == 0.018
-    args = tiny_args(args.optimizer, "--initialization", args.initialization, "--hyperball",
-                     "--hyperball-lr", str(args.hyperball_lr), "--runs-dir", str(tmp_path),
-                     "--save-checkpoint")
+    assert (args.steps, args.seed, args.microbatch_size) == (3125, 1, 64)
+    assert args.compile and args.dtype == "bfloat16" and not args.fp32_embedding
+    assert all(getattr(args, key) == value for key, value in bench.REFERENCE.items())
+    model = GPT(32, 1, 16, 8, initialization=args.initialization)
+    opts = bench.build_optimizers(model, args, torch.device("cpu"))
+    adamw, gnome = opts
+    for group in adamw.param_groups:
+        assert group["betas"] == (0.8, 0.95)
+        assert group["eps"] == 1e-10 and group["weight_decay"] == 0
+    hidden, = gnome.param_groups
+    assert hidden["precondition_frequency"] == 1
+    assert hidden["shampoo_beta"] == 0.9 and hidden["betas"] == (0.95, 0.9)
+    for step in range(3125):
+        rates = bench.set_learning_rates(opts, args, step)
+        scale = 1.0 if step < 1875 else (1 - step / 3125) / 0.4
+        assert [group["lr"] for group in adamw.param_groups] == [
+            lr * scale for lr in (0.3, 1/320, 0.01)]
+        assert hidden["lr"] == rates["hyperball_lr"] == 0.018 * (1 - step/3200)**1.25
+
+
+def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means():
+    from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
+
+    torch.manual_seed(42)
+    args = bench.parse_args(dict(CONFIG, microbatch_size=2, aux_batch_size=2))
+    model = GPT(32, 1, 16, 8, initialization="soap_h", head_init_std=0.02)
+    ref = deepcopy(model)
+    opts = bench.build_optimizers(model, args, torch.device("cpu"))
+    ref_adam, ref_hidden = bench.build_optimizers(ref, args, torch.device("cpu"))
+    x, y = torch.randint(32, (5, 4)), torch.randint(32, (5, 4))
+    for i in range(0, len(x), 2):
+        logits = ref(x[i:i+2])
+        F.cross_entropy(logits.flatten(0, 1), y[i:i+2].flatten(), reduction="sum").backward()
+    ref_adam.step()
+    bench.train_step(model, opts, (x, y), args, torch.device("cpu"), torch.Generator())
+    for group, expected in zip(opts[0].param_groups, ref_adam.param_groups):
+        for p, q in zip(group["params"], expected["params"]):
+            torch.testing.assert_close(p, q, rtol=0, atol=0)
+            torch.testing.assert_close(opts[0].state[p]["exp_avg"], ref_adam.state[q]["exp_avg"],
+                                       rtol=0, atol=0)
+    for p, q in zip(opts[1].param_groups[0]["params"], ref_hidden.param_groups[0]["params"]):
+        g = q.grad / y.numel()
+        torch.testing.assert_close(opts[1].state[p]["GG"][0], 0.1 * (g @ g.T))
+    assert all(p.grad is None for p in model.parameters())
+
+
+def test_gnome_h_config_logs_and_schedule(tmp_path):
+    from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
+
+    args = bench.parse_args(dict(CONFIG, device="cpu", dtype="float32", compile=False,
+                                 preset="dev", synthetic=True, steps=4, n_layer=1, n_embd=16,
+                                 head_dim=8, runs_dir=tmp_path, save_checkpoint=True))
     records = [json.loads(line) for line in bench.run(args).read_text().splitlines()]
     hp = records[0]["hyperparameters"]
     assert hp["hyperball"] and hp["initialization"] == "soap_h"
     assert hp["residual_init_std"] is None and not hp["reference_initialization_matches"]
+    assert hp["aux_optimizer"] == "adamw" and hp["aux_gradient_reduction"] == "sum"
+    assert [r["step"] for r in records if r["type"] == "val"] == [0, 4]
     train = [r["metrics"] for r in records if r["type"] == "train"]
     assert train[0]["hyperball_lr"] == args.hyperball_lr
-    assert train[-1]["hyperball_lr"] == pytest.approx(args.hyperball_lr * args.min_lr_frac)
-    assert train[-1]["lr"] == pytest.approx(args.lr * args.min_lr_frac)
+    assert train[-1]["hyperball_lr"] == pytest.approx(0.018 * (1 - 3/3200)**1.25)
+    assert train[-1]["embed_lr"] == pytest.approx(0.3 * 0.25 / 0.4)
     checkpoint = torch.load(records[-1]["checkpoint"], weights_only=True)
-    hidden, other = checkpoint["optimizers"][0]["param_groups"]
-    assert hidden["hyperball"] and not other["hyperball"]
+    adamw, gnome = checkpoint["optimizers"]
+    hidden, = gnome["param_groups"]
+    assert hidden["hyperball"] and len(adamw["param_groups"]) == 3
     assert hidden["lr"] == train[-1]["hyperball_lr"]
 
 

@@ -97,7 +97,8 @@ class Block(nn.Module):
 class GPT(nn.Module):
     def __init__(self, vocab_size=50304, num_layers=12, model_dim=768,
                  head_dim=128, compute_dtype=torch.float32, *,
-                 head_init_std=0.0, fp32_embedding=False, initialization="reference"):
+                 head_init_std=0.0, fp32_embedding=False, initialization="reference",
+                 init_device=None):
         super().__init__()
         if model_dim % head_dim or head_dim % 4:
             raise ValueError("model_dim must divide into heads; head_dim must be a multiple of 4")
@@ -112,10 +113,16 @@ class GPT(nn.Module):
         self.proj = Linear(model_dim, vocab_size)  # deliberately untied
         self.norm1 = RMSNorm(model_dim)
         self.norm2 = RMSNorm(model_dim)
-        self.reset_parameters()
-        # Draw the initialization in FP32. Optionally retain
-        # FP32 embedding weights for accumulating small optimizer updates.
-        self.embed.to(dtype=torch.float32 if fp32_embedding else compute_dtype)
+        embedding_dtype = torch.float32 if fp32_embedding else compute_dtype
+        if initialization == "soap_h":
+            # #27 resets the model on the training device, after the embedding cast.
+            self.embed.to(dtype=embedding_dtype)
+            if init_device is not None:
+                self.to(init_device)
+            self.reset_parameters()
+        else:
+            self.reset_parameters()
+            self.embed.to(dtype=embedding_dtype)
 
     @torch.no_grad()
     def reset_parameters(self):
@@ -160,12 +167,16 @@ class GPT(nn.Module):
             else:
                 raise ValueError(f"Uninitialized parameter: {name}")
 
-    def forward(self, inputs):
+    def forward(self, inputs, targets=None):
         x = self.norm1(self.embed(inputs).to(dtype=self.compute_dtype))
         for block in self.blocks:
             x = block(x)
         logits = self.proj(self.norm2(x)).float()
-        return 15 * logits * (logits.square() + 15**2).rsqrt()
+        logits = 15 * logits * (logits.square() + 15**2).rsqrt()
+        if targets is not None:
+            # Keep the summed cross-entropy inside the compiled graph as in #27.
+            return F.cross_entropy(logits.flatten(0, 1), targets.flatten(), reduction="sum")
+        return logits
 
 
 def zeropower(gradient):

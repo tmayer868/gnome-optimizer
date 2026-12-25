@@ -55,18 +55,16 @@ inline in the upstream logfile format. This runner instead produces the project'
 JSONL logs plus a source ZIP, and marks every run `submission_ready=false`.
 
 Gnome Fisher/Hutchinson and SOAP apply to all model parameters by default.
-Gnome can instead use an internal AdamW group for input embeddings, as described
-below. Gnome and
-SOAP spend their first call initializing preconditioners; that call counts toward
+GNOME-H uses auxiliary AdamW as described below. Gnome and
+SOAP spend their first call initializing preconditioners. That call counts toward
 the step and data budgets. Their starting hyperparameters are exploratory,
 not claimed to be tuned benchmark baselines. The standalone AdamW option is
 also an exploratory baseline, not a reproduction of an accepted Adam record.
 
 Muon applies only to hidden matrices, with the reference's separate AdamW groups
 for token embeddings, output weights, and all 1D parameters. It retains summed
-token gradients, as upstream does. Other optimizers use token-mean gradients,
-matching Gnome's curvature normalization. This choice is logged. Clipping is off
-by default; `max_grad_norm` enables it for any optimizer.
+token gradients, as upstream does. Gnome uses token-mean gradients to match
+its curvature normalization. Clipping is off by default.
 
 ## Experimental GNOME-H
 
@@ -77,30 +75,42 @@ uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
   --config experiments/configs/transformers/modded_nanogpt_gnome_h.py
 ```
 
-The config inherits the benchmark budget and polynomial schedule. It keeps
-Gnome's curvature estimate, trust-region damping and rotated coordinate clamp.
-After rotating the update back, each hidden attention and MLP matrix takes a
-step of length `hyperball_lr * ||W||_F` along the negative update direction,
-then returns to its previous Frobenius norm. A zero direction leaves the matrix
-unchanged. These matrices use zero weight decay. The embedding, output head,
-biases and gains keep standard Gnome updates. Both learning rates follow the
-same multiplier and appear in the training logs.
+The preset follows [Track 3 #27, SOAP-H trial 1](https://github.com/KellerJordan/modded-nanogpt/blob/master/records/track_3_optimization/results/20260518_soaph/SOAPH_run1.txt#L430-L612)
+with GNOME-H on the hidden matrices. It uses seed 1, CUDA compilation, BF16
+embeddings, and eight microbatches of 64 sequences. Validation runs before
+training, every 125 steps until the last 10%, every 25 steps thereafter, and
+at step 3,125. The published trial used a single H100 NVL. If memory is tight,
+lowering `microbatch_size` preserves the global token budget but changes
+accumulation order.
 
-| Experiment | initialization | hyperball | Initial hidden LR | Initial other LR |
-|---|---|---|---|---|
-| Default Gnome | reference | False | 0.002 | 0.002 |
-| Initialization control | soap_h | False | 0.002 | 0.002 |
-| GNOME-H | soap_h | True | 0.018 | 0.002 |
+| Parameters | Optimizer | Initial LR | Schedule (zero-based step t) |
+|---|---|---:|---|
+| Attention and MLP matrices | GNOME-H | 0.018 | Multiply by `(1 - t / 3200) ** 1.25` |
+| Token embeddings | AdamW | 0.3 | Constant, then linear decay over final 40% |
+| Output head weight | AdamW | 0.003125 | Same AdamW schedule |
+| Biases and RMSNorm gains | AdamW | 0.01 | Same AdamW schedule |
 
-Set `hyperball=False` in the GNOME-H config to run the initialization control.
-The hidden LR is an experimental starting point from
-[Track 3 SOAP-H #27](https://github.com/KellerJordan/modded-nanogpt/blob/master/records/track_3_optimization/results/20260518_soaph/SOAPH_run1.txt#L462-L497).
+All groups use zero weight decay. AdamW uses betas (0.8, 0.95), epsilon
+1e-10, and summed token gradients from the shared main backward pass. AdamW
+updates on the first step while Gnome initializes its basis. For Gnome only,
+the runner divides the accumulated gradients by the global token count to
+match its GGN normalization. Gnome uses betas (0.95, 0.9), factor decay 0.9,
+epsilon 1e-8, a basis refresh every step, and a separate Hutchinson curvature
+pass on five sequences before either optimizer updates. It retains damping
+and rotated coordinate clipping before Hyperball rescales each matrix update
+and restores the weight norm. Logs record all four rates.
+
+With `hyperball=True`, `hyperball_lr`, `hyperball_lr_steps` and `lr_pow`
+control hidden updates. The auxiliary groups use `embed_lr`, `head_lr`,
+`scalar_lr`, `lr_schedule` and `cooldown_frac`. The base `lr` is unused.
+Disabling Hyperball restores the original all-Gnome optimizer path.
+
 The `soap_h` option starts with PyTorch's default linear initialization and
 scales attention output weights by 1.25, MLP input weights by 1.5, and MLP output
 weights by 3. Projection biases and the language-model head start at zero,
 unless `head_init_std` overrides the head weights. Q, K, V and MLP input biases
-retain their default random draws. RMSNorm gains start at one. This runner keeps
-its FP32 initialization path and configurable embedding precision.
+retain their default random draws. RMSNorm gains start at one. The model resets
+on the training device after casting the embedding, as in SOAP-H.
 Hyperball requires nonzero hidden projections because a matrix initialized at
 zero would be constrained to remain zero.
 

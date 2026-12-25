@@ -1215,6 +1215,29 @@ class Gnome(Optimizer):
                     g_accum[i].mul_(inv)
             mean_loss = weighted_loss * inv
 
+        self._apply_gradients(params, groups_for_params, g_accum, aux_closure,
+                              surrogate_partition_sizes)
+        return mean_loss
+
+    def step_from_grads(self, aux_closure: Callable[[], ClosureReturn]) -> None:
+        """Use precomputed mean gradients in .grad for a shared backward pass.
+
+        Call before any other optimizer steps so the surrogate sees the same
+        weights. Only this optimizer's parameters participate in curvature.
+        """
+        params, groups = [], []
+        for group in self.param_groups:
+            for p in group["params"]:
+                if p.requires_grad and p.grad is not None:
+                    params.append(p)
+                    groups.append(group)
+        if not params:
+            raise RuntimeError("step_from_grads requires precomputed gradients")
+        self._step_count += 1
+        self._apply_gradients(params, groups, [p.grad for p in params], aux_closure, None)
+
+    def _apply_gradients(self, params, groups_for_params, g_accum, aux_closure,
+                         surrogate_partition_sizes):
         # Optional global gradient-norm clip on the (accumulated) main gradient,
         # matching torch.nn.utils.clip_grad_norm_: rescale every parameter's
         # gradient so their combined L2 norm is at most max_grad_norm. The
@@ -1294,8 +1317,6 @@ class Gnome(Optimizer):
                 if not G_s:
                     G_s = torch.zeros_like(g)
                 self._param_step(p, g.detach(), G_s, group)
-
-        return mean_loss
 
     def _param_step(
         self,

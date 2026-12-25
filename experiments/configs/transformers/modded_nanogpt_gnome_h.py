@@ -1,11 +1,38 @@
-"""GNOME-H on Track 3. Set hyperball=False for the initialization-only control."""
+"""Track 3 #27, SOAPH_run1, with GNOME-H replacing SOAP-H on hidden matrices."""
 
 from experiments.configs.transformers.modded_nanogpt import CONFIG as BASE_CONFIG
 
 CONFIG = {
     **BASE_CONFIG,
-    'optimizer': 'gnome_hutchinson',
+    'seed': 1,
+    'device': 'cuda',
+    'dtype': 'bfloat16',
+    'fp32_embedding': False,
+    'compile': True,
+    'microbatch_size': 64,
+    'steps': 3125,
+    'log_every': 1,
     'initialization': 'soap_h',
+
+    # Hidden matrices. The published schedule runs longer than training.
+    'optimizer': 'gnome_hutchinson',
     'hyperball': True,
     'hyperball_lr': 0.018,
+    'hyperball_lr_steps': 3200,
+    'lr_pow': 1.25,
+    'min_lr_frac': 0.0,
+    'weight_decay': 0.0,
+    'beta1': 0.95,
+    'beta2': 0.9,
+    'shampoo_beta': 0.9,
+    'eps': 1e-8,
+    'precondition_frequency': 1,
+
+    # Auxiliary AdamW uses summed gradients and its own linear cooldown.
+    'lr_schedule': 'linear',
+    'cooldown_frac': 0.4,
+    'embed_lr': 0.3,
+    'head_lr': 1 / 320,
+    'scalar_lr': 0.01,
+    'aux_weight_decay': 0.0,
 }

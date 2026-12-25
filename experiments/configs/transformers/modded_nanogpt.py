@@ -18,9 +18,11 @@ CONFIG = {
     'compile': False,
     # 'soap_h' uses nonzero hidden projections and can be tested without Hyperball.
     'initialization': 'reference',
-    # Gnome only, hidden matrices only. Requires 'soap_h' initialization.
+    # Hyperball on hidden matrices, Track 3 #27 AdamW on all other parameters.
+    # Requires 'soap_h' initialization. Hidden LR decays with lr_pow.
     'hyperball': False,
     'hyperball_lr': 0.018,
+    'hyperball_lr_steps': 3200,
     # Output weight initialization std (default: reference zero init); overrides only the output
     # head
     'head_init_std': 0.0,
@@ -55,13 +57,13 @@ CONFIG = {
     # 0 disables clipping (reference default)
     'max_grad_norm': 0,
     'muon_momentum': 0.95,
-    # Muon auxiliary AdamW embedding LR (default: 0.7)
+    # Muon / GNOME-H auxiliary AdamW embedding LR (default: 0.7)
     'embed_lr': None,
-    # Muon auxiliary AdamW only
+    # Auxiliary AdamW only
     'head_lr': 0.004,
-    # Muon auxiliary AdamW only
+    # Auxiliary AdamW only
     'scalar_lr': 0.015,
-    # Muon auxiliary AdamW only
+    # Auxiliary AdamW only
     'aux_weight_decay': 0.001,
     'warmup_steps': 0,
     # Linear warmup, then reference linear cooldown or immediate cosine decay Choices: 'linear',
