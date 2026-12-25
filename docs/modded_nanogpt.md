@@ -94,9 +94,11 @@ All groups use zero weight decay. AdamW uses betas (0.8, 0.95), epsilon
 1e-10, and summed token gradients from the shared main backward pass. AdamW
 updates on the first step while Gnome initializes its basis. For Gnome only,
 the runner divides the accumulated gradients by the global token count to
-match its GGN normalization. Gnome uses betas (0.95, 0.9), factor decay 0.9,
-epsilon 1e-8, a basis refresh every step, and a separate Hutchinson curvature
-pass on five sequences before either optimizer updates. It retains damping
+match its GGN normalization. Gnome uses betas (0.9, 0.99), factor decay 0.9,
+epsilon 1e-8 and a basis refresh every step. With `use_soap_basis=False`,
+the Hutchinson surrogate gradient supplies both the Kronecker factors and
+the diagonal curvature estimate. This pass uses five sequences before either
+optimizer updates. Gnome retains damping
 and rotated coordinate clipping before Hyperball rescales each matrix update
 and restores the weight norm. Logs record all four rates.
 

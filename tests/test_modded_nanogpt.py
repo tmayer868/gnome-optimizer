@@ -279,7 +279,8 @@ def test_gnome_h_matches_soaph_run1_schedule_and_groups():
         assert group["eps"] == 1e-10 and group["weight_decay"] == 0
     hidden, = gnome.param_groups
     assert hidden["precondition_frequency"] == 1
-    assert hidden["shampoo_beta"] == 0.9 and hidden["betas"] == (0.95, 0.9)
+    assert hidden["shampoo_beta"] == 0.9 and hidden["betas"] == (0.9, 0.99)
+    assert hidden["use_soap_basis"] is False
     for step in range(3125):
         rates = bench.set_learning_rates(opts, args, step)
         scale = 1.0 if step < 1875 else (1 - step / 3125) / 0.4
@@ -288,11 +289,13 @@ def test_gnome_h_matches_soaph_run1_schedule_and_groups():
         assert hidden["lr"] == rates["hyperball_lr"] == 0.018 * (1 - step/3200)**1.25
 
 
-def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means():
+@pytest.mark.parametrize("use_soap_basis", [True, False])
+def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means(monkeypatch, use_soap_basis):
     from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
 
     torch.manual_seed(42)
-    args = bench.parse_args(dict(CONFIG, microbatch_size=2, aux_batch_size=2))
+    args = bench.parse_args(dict(CONFIG, microbatch_size=2, aux_batch_size=2,
+                                 use_soap_basis=use_soap_basis))
     model = GPT(32, 1, 16, 8, initialization="soap_h", head_init_std=0.02)
     ref = deepcopy(model)
     opts = bench.build_optimizers(model, args, torch.device("cpu"))
@@ -302,6 +305,15 @@ def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means():
         logits = ref(x[i:i+2])
         F.cross_entropy(logits.flatten(0, 1), y[i:i+2].flatten(), reduction="sum").backward()
     ref_adam.step()
+    # The factor alone cannot verify the main gradient in surrogate-basis mode.
+    gradients = {}
+    param_step = opts[1]._param_step
+
+    def capture(p, g, surrogate, group):
+        gradients[p] = (g.clone(), surrogate[0].clone())
+        param_step(p, g, surrogate, group)
+
+    monkeypatch.setattr(opts[1], "_param_step", capture)
     bench.train_step(model, opts, (x, y), args, torch.device("cpu"), torch.Generator())
     for group, expected in zip(opts[0].param_groups, ref_adam.param_groups):
         for p, q in zip(group["params"], expected["params"]):
@@ -309,8 +321,10 @@ def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means():
             torch.testing.assert_close(opts[0].state[p]["exp_avg"], ref_adam.state[q]["exp_avg"],
                                        rtol=0, atol=0)
     for p, q in zip(opts[1].param_groups[0]["params"], ref_hidden.param_groups[0]["params"]):
-        g = q.grad / y.numel()
-        torch.testing.assert_close(opts[1].state[p]["GG"][0], 0.1 * (g @ g.T))
+        main, surrogate = gradients[p]
+        torch.testing.assert_close(main, q.grad / y.numel())
+        basis = main if use_soap_basis else surrogate
+        torch.testing.assert_close(opts[1].state[p]["GG"][0], 0.1 * (basis @ basis.T))
     assert all(p.grad is None for p in model.parameters())
 
 
