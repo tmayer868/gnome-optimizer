@@ -252,6 +252,10 @@ class Gnome(Optimizer):
         weight_decay: Decoupled weight decay coefficient. After the update,
             the parameter is multiplied by ``1 - lr * weight_decay`` when
             weight decay is positive.
+        hyperball: For nonzero matrix weights, rescale the damped, clipped
+            direction to the weight norm before applying the learning rate,
+            then restore the original norm. The trust radius controls the
+            direction before this rescaling. Requires zero weight decay.
         norm_free: If True, sum the squared rotated surrogate gradients
             across partitions and divide by the L2 norm of that sum
             (floored at ``1e-30``) before updating each tensor's curvature
@@ -335,6 +339,7 @@ class Gnome(Optimizer):
         use_soap_basis: bool = False,
         basis_transport: str = "overlap",
         relative_l2_smoothing: float = 1e-4,
+        hyperball: bool = False,
     ):
         if lr < 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -372,6 +377,7 @@ class Gnome(Optimizer):
             trust_radius=trust_radius,
             use_soap_basis=use_soap_basis,
             basis_transport=basis_transport,
+            hyperball=hyperball,
         )
         super().__init__(params, defaults)
         self._data_format = data_format
@@ -389,6 +395,10 @@ class Gnome(Optimizer):
 
     @staticmethod
     def _validate_param_group(group: dict) -> None:
+        if not isinstance(group["hyperball"], bool):
+            raise ValueError("hyperball must be a bool")
+        if group["hyperball"] and group["weight_decay"] != 0:
+            raise ValueError("Hyperball groups require weight_decay=0")
         if group["basis_transport"] not in ("overlap", "soap"):
             raise ValueError("basis_transport must be 'overlap' or 'soap'")
         if not isinstance(group["use_soap_basis"], bool):
@@ -410,6 +420,8 @@ class Gnome(Optimizer):
         # PyTorch rejects overlap across groups, but only warns about repeats
         # within one group. A tensor must never receive two updates here.
         tensors = [p[1] if isinstance(p, tuple) else p for p in params]
+        if group["hyperball"] and any(p.ndim != 2 for p in tensors):
+            raise ValueError("Hyperball groups require matrix parameters")
         if len({id(p) for p in tensors}) != len(tensors):
             raise ValueError("A parameter may appear only once in an optimizer group")
         group["params"] = params
@@ -509,6 +521,7 @@ class Gnome(Optimizer):
         state_dict["param_groups"] = [
             # Accept checkpoints written with the original misspelled option.
             {"basis_transport": self.defaults["basis_transport"],
+             "hyperball": False,
              "use_soap_basis": group.get("use_soap_basi", False),
              **{key: value for key, value in group.items() if key != "use_soap_basi"}}
             for group in state_dict["param_groups"]
@@ -1390,9 +1403,18 @@ class Gnome(Optimizer):
             max_precond_dim=group["max_precond_dim"],
         )
 
-        p.add_(update, alpha=-lr)
-        if group["weight_decay"] > 0.0:
-            p.add_(p, alpha=-lr * group["weight_decay"])
+        if group["hyperball"]:
+            # Track 3 SOAP-H uses the Frobenius norm of each matrix separately.
+            # Keep the old weight if the proposed point has zero norm.
+            radius = p.norm()
+            proposal = p - update * (lr * radius / update.norm().clamp_min(1e-10))
+            norm = proposal.norm()
+            proposal.mul_(radius / norm.clamp_min(1e-10))
+            p.copy_(torch.where(norm <= 1e-10, p, proposal))
+        else:
+            p.add_(update, alpha=-lr)
+            if group["weight_decay"] > 0.0:
+                p.add_(p, alpha=-lr * group["weight_decay"])
 
         # Refresh Kronecker factors with the selected gradient; eigenbasis is
         # recomputed on schedule.

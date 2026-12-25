@@ -216,6 +216,81 @@ def test_head_override_leaves_residual_projections_zero():
     assert torch.count_nonzero(model.blocks[0].mlp.proj.weight) == 0
 
 
+def test_soap_h_initialization_matches_scaled_pytorch_defaults():
+    model = GPT(32, 2, 16, 8, initialization="soap_h")
+    expected = GPT(32, 2, 16, 8)
+    torch.manual_seed(123)
+    model.reset_parameters()
+    torch.manual_seed(123)
+    with torch.no_grad():
+        for module in expected.modules():
+            if isinstance(module, (nn.Embedding, nn.Linear)):
+                module.reset_parameters()
+        for name, p in expected.named_parameters():
+            if name.endswith(".attn.proj.weight"):
+                p.mul_(1.25)
+            elif name.endswith(".mlp.proj.weight"):
+                p.mul_(3.0)
+            elif name.endswith(".mlp.fc.weight"):
+                p.mul_(1.5)
+            elif "proj" in name:
+                p.zero_()
+    for actual, ref in zip(model.parameters(), expected.parameters()):
+        torch.testing.assert_close(actual, ref, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("optimizer", ["gnome_hutchinson", "gnome_fisher"])
+def test_gnome_h_updates_hidden_weights_preserving_each_norm(optimizer):
+    torch.manual_seed(42)
+    args = tiny_args(optimizer, "--initialization", "soap_h", "--hyperball")
+    model = GPT(32, 1, 16, 8, initialization=args.initialization)
+    opts = bench.build_optimizers(model, args, torch.device("cpu"))
+    hidden, other = opts[0].param_groups
+    assert hidden["hyperball"] and hidden["weight_decay"] == 0
+    assert hidden["lr"] == args.hyperball_lr
+    assert not other["hyperball"] and other["weight_decay"] == args.weight_decay
+    assert other["lr"] == args.lr
+    assert set(hidden["params"]) == {p for p in model.blocks.parameters() if p.ndim == 2}
+    before = {p: p.detach().clone() for p in hidden["params"]}
+    for _ in range(5):
+        batch = torch.randint(32, (5, 4)), torch.randint(32, (5, 4))
+        loss = bench.train_step(model, opts, batch, args, torch.device("cpu"), torch.Generator())
+        assert math.isfinite(loss)
+        for p, initial in before.items():
+            torch.testing.assert_close(p.norm(), initial.norm(), rtol=1e-6, atol=0)
+    assert all(not torch.equal(p, initial) for p, initial in before.items())
+    assert torch.count_nonzero(model.proj.weight) > 0
+
+
+def test_gnome_h_config_logs_and_schedule(tmp_path):
+    config = Path(bench.__file__).parents[1] / "configs/transformers/modded_nanogpt_gnome_h.py"
+    args = bench.parse_args(["--config", str(config)])
+    assert args.hyperball and args.initialization == "soap_h" and args.hyperball_lr == 0.018
+    args = tiny_args(args.optimizer, "--initialization", args.initialization, "--hyperball",
+                     "--hyperball-lr", str(args.hyperball_lr), "--runs-dir", str(tmp_path),
+                     "--save-checkpoint")
+    records = [json.loads(line) for line in bench.run(args).read_text().splitlines()]
+    hp = records[0]["hyperparameters"]
+    assert hp["hyperball"] and hp["initialization"] == "soap_h"
+    assert hp["residual_init_std"] is None and not hp["reference_initialization_matches"]
+    train = [r["metrics"] for r in records if r["type"] == "train"]
+    assert train[0]["hyperball_lr"] == args.hyperball_lr
+    assert train[-1]["hyperball_lr"] == pytest.approx(args.hyperball_lr * args.min_lr_frac)
+    assert train[-1]["lr"] == pytest.approx(args.lr * args.min_lr_frac)
+    checkpoint = torch.load(records[-1]["checkpoint"], weights_only=True)
+    hidden, other = checkpoint["optimizers"][0]["param_groups"]
+    assert hidden["hyperball"] and not other["hyperball"]
+    assert hidden["lr"] == train[-1]["hyperball_lr"]
+
+
+def test_soap_h_control_uses_ordinary_gnome():
+    args = tiny_args("gnome_hutchinson", "--initialization", "soap_h")
+    model = GPT(32, 1, 16, 8, initialization=args.initialization)
+    opt, = bench.build_optimizers(model, args, torch.device("cpu"))
+    group, = opt.param_groups
+    assert not group["hyperball"] and group["lr"] == args.lr
+
+
 def test_fp32_embedding_preserves_bf16_forward_but_accumulates_small_updates():
     torch.manual_seed(4)
     reference = GPT(32, 1, 16, 8, torch.bfloat16, head_init_std=0.02)
@@ -453,6 +528,8 @@ def test_device_selection(monkeypatch):
 
 
 @pytest.mark.parametrize("argv", [
+    ["--hyperball"], ["--hyperball", "--initialization", "soap_h", "--optimizer", "muon"],
+    ["--hyperball-lr", "nan"], ["--hyperball-lr", "0"], ["--initialization", "unknown"],
     ["--batch-tokens", "13"], ["--seq-len", "0"], ["--synthetic"],
     ["--head-dim", "127"], ["--steps", "0"], ["--val-every", "0"],
     ["--microbatch-size", "0"], ["--download-only", "--download-shards", "0"],

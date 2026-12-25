@@ -92,6 +92,13 @@ def parse_args(argv=None):
             p.error(f"{name} must be finite and nonnegative")
     if args.eps == 0:
         p.error("eps must be positive")
+    if not math.isfinite(args.hyperball_lr) or args.hyperball_lr <= 0:
+        p.error("hyperball_lr must be finite and positive")
+    if args.hyperball:
+        if not args.optimizer.startswith("gnome"):
+            p.error("hyperball requires a Gnome optimizer")
+        if args.initialization != "soap_h":
+            p.error("hyperball requires initialization='soap_h' to avoid frozen zero projections")
     if args.download_shards is not None and not 0 <= args.download_shards <= MAX_TRAIN_SHARDS:
         p.error(f"download_shards must be None or between 0 and {MAX_TRAIN_SHARDS}")
     if args.download_only and args.download_shards == 0:
@@ -154,8 +161,16 @@ def build_optimizers(model, args, device):
     common = dict(lr=args.lr, weight_decay=args.weight_decay,
                   betas=(args.beta1, args.beta2), eps=args.eps)
     if args.optimizer.startswith("gnome"):
+        parameters = model.parameters()
+        if args.hyperball:
+            hidden = [p for p in model.blocks.parameters() if p.ndim == 2]
+            hidden_set = set(hidden)
+            parameters = [
+                dict(params=hidden, hyperball=True, lr=args.hyperball_lr, weight_decay=0.0),
+                dict(params=[p for p in model.parameters() if p not in hidden_set]),
+            ]
         optimizers = [Gnome(
-            model.parameters(), **common,
+            parameters, **common,
             use_soap_basis=args.use_soap_basis,
             loss="cce_hutchinson" if args.optimizer == "gnome_hutchinson" else "cce",
             shampoo_beta=args.shampoo_beta, precondition_frequency=args.precondition_frequency,
@@ -247,7 +262,8 @@ def source_bundle(path):
     root = Path(__file__).resolve().parents[2]
     sources = [Path(__file__), Path(__file__).with_name("modded_nanogpt_model.py"),
                Path(__file__).with_name("fineweb_data.py"), root / "pyproject.toml",
-               root / "experiments/configs/transformers/modded_nanogpt.py"]
+               root / "experiments/configs/transformers/modded_nanogpt.py",
+               root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py"]
     for folder in ("gnome", "experiments/baselines", "experiments/common",
                    "experiments/transformers/modded_nanogpt_reference"):
         sources += [p for p in (root / folder).rglob("*") if p.suffix == ".py" or p.name == "LICENSE"]
@@ -294,14 +310,16 @@ def run(args):
                          "set download_shards=None to fetch missing shards (training never wraps)")
     val_batch = validation.next_batch()  # fixed first 10,485,760 tokens in benchmark mode
     model = GPT(args.vocab_size, args.n_layer, args.n_embd, args.head_dim, dtype,
-                head_init_std=args.head_init_std, fp32_embedding=args.fp32_embedding).to(device)
+                head_init_std=args.head_init_std, fp32_embedding=args.fp32_embedding,
+                initialization=args.initialization).to(device)
     optimizers = build_optimizers(model, args, device)
     forward_model = torch.compile(model, dynamic=False) if args.compile else model
     auxiliary_rng = torch.Generator().manual_seed(args.seed + 3)
     extra_pass = args.optimizer.startswith("gnome")
     matches = not args.synthetic and all(getattr(args, k) == v for k, v in REFERENCE.items())
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    run_id = f"{EXPERIMENT}_{args.optimizer}_seed{args.seed}_{uuid.uuid4().hex[:12]}"
+    variant = args.optimizer + ("_hyperball" if args.hyperball else "")
+    run_id = f"{EXPERIMENT}_{variant}_seed{args.seed}_{uuid.uuid4().hex[:12]}"
     output = args.runs_dir / EXPERIMENT
     output.mkdir(parents=True, exist_ok=True)
     bundle = output / f"{run_id}.sources.zip"
@@ -309,8 +327,8 @@ def run(args):
     config.update(
         device=str(device), compute_dtype=str(dtype), upstream_revision=UPSTREAM_REVISION,
         embedding_parameter_dtype=str(model.embed.weight.dtype),
-        initialization="reference", residual_init_std=model.residual_init_std,
-        reference_initialization_matches=args.head_init_std == 0,
+        residual_init_std=model.residual_init_std,
+        reference_initialization_matches=args.initialization == "reference" and args.head_init_std == 0,
         n_params=sum(p.numel() for p in model.parameters()), dataset=DATASET_REPO if not args.synthetic else "synthetic",
         reference_configuration_matches=matches, extra_curvature_pass=extra_pass,
         forward_backward_token_ratio=1 + (args.aux_batch_size * args.seq_len / args.batch_tokens if extra_pass else 0),
@@ -324,12 +342,13 @@ def run(args):
     if not args.synthetic:
         config["data_shards"] = [{"name": p.name, "tokens": n} for stream in (train, validation)
                                  for p, n in zip(stream.files, stream.counts)]
-    print(f"[{EXPERIMENT}] {args.optimizer} | {device} | {dtype} | {config['n_params']:,} parameters", flush=True)
+    print(f"[{EXPERIMENT}] {variant} | {device} | {dtype} | {config['n_params']:,} parameters", flush=True)
     print(f"  {args.batch_tokens:,} tokens/step; {config['microbatches_per_step']} microbatches; "
           f"reference configuration matches: {matches}; extra curvature pass: {extra_pass}", flush=True)
-    print(f"  initialization=reference; head_init_std={args.head_init_std:g}; "
-          f"residual_init_std={model.residual_init_std:.6g}; "
+    print(f"  initialization={args.initialization}; head_init_std={args.head_init_std:g}; "
           f"embedding_weights={model.embed.weight.dtype}", flush=True)
+    if args.hyperball:
+        print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,
                    runs_dir=str(args.runs_dir), run_id=run_id) as log:
         training_seconds = 0.0
@@ -366,7 +385,8 @@ def run(args):
             elapsed = time.perf_counter() - started
             training_seconds += elapsed
             completed_steps = step + 1
-            log.log_train(completed_steps, loss=loss, lr=args.lr * multiplier,
+            extra_metrics = {"hyperball_lr": args.hyperball_lr * multiplier} if args.hyperball else {}
+            log.log_train(completed_steps, loss=loss, lr=args.lr * multiplier, **extra_metrics,
                           tokens_seen=completed_steps * args.batch_tokens, step_seconds=elapsed,
                           training_seconds=training_seconds, tokens_per_second=args.batch_tokens / elapsed,
                           auxiliary_tokens_seen=completed_steps * args.aux_batch_size * args.seq_len if extra_pass else 0)
@@ -375,8 +395,9 @@ def run(args):
                            training_seconds=training_seconds)
                 raise SystemExit(DIVERGED_EXIT)
             if not args.quiet and (completed_steps % args.log_every == 0 or completed_steps == args.steps):
+                hidden_lr = f" hyperball_lr={args.hyperball_lr * multiplier:.3e}" if args.hyperball else ""
                 print(f"  step {completed_steps}/{args.steps} loss={loss:.5f} "
-                      f"lr={args.lr * multiplier:.3e} {elapsed:.2f}s", flush=True)
+                      f"lr={args.lr * multiplier:.3e}{hidden_lr} {elapsed:.2f}s", flush=True)
         checkpoint = None
         if args.save_checkpoint:
             checkpoint = str(output / f"{run_id}.pt")

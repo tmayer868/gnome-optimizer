@@ -29,7 +29,7 @@ plumbing check is not a reproduction of that result.
 The architecture uses trainable RMSNorm gains, Q/K RMS normalization,
 half-truncated rotary embeddings, attention scale 0.12, ReLU-squared MLPs,
 untied input/output embeddings, and the reference soft-capped logits.
-Weights use the reference initialization below; biases start at zero.
+The default reference initialization starts all biases at zero.
 The portable model's forward loss and gradients are checked against the saved
 upstream architecture with identical weights loaded into both models.
 
@@ -68,6 +68,42 @@ token gradients, as upstream does. Other optimizers use token-mean gradients,
 matching Gnome's curvature normalization. This choice is logged. Clipping is off
 by default; `max_grad_norm` enables it for any optimizer.
 
+## Experimental GNOME-H
+
+From the repository root, run the GNOME-H config on one GPU.
+
+```bash
+uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
+  --config experiments/configs/transformers/modded_nanogpt_gnome_h.py
+```
+
+The config inherits the benchmark budget and polynomial schedule. It keeps
+Gnome's curvature estimate, trust-region damping and rotated coordinate clamp.
+After rotating the update back, each hidden attention and MLP matrix takes a
+step of length `hyperball_lr * ||W||_F` along the negative update direction,
+then returns to its previous Frobenius norm. A zero direction leaves the matrix
+unchanged. These matrices use zero weight decay. The embedding, output head,
+biases and gains keep standard Gnome updates. Both learning rates follow the
+same multiplier and appear in the training logs.
+
+| Experiment | initialization | hyperball | Initial hidden LR | Initial other LR |
+|---|---|---|---|---|
+| Default Gnome | reference | False | 0.002 | 0.002 |
+| Initialization control | soap_h | False | 0.002 | 0.002 |
+| GNOME-H | soap_h | True | 0.018 | 0.002 |
+
+Set `hyperball=False` in the GNOME-H config to run the initialization control.
+The hidden LR is an experimental starting point from
+[Track 3 SOAP-H #27](https://github.com/KellerJordan/modded-nanogpt/blob/master/records/track_3_optimization/results/20260518_soaph/SOAPH_run1.txt#L462-L497).
+The `soap_h` option starts with PyTorch's default linear initialization and
+scales attention output weights by 1.25, MLP input weights by 1.5, and MLP output
+weights by 3. Projection biases and the language-model head start at zero,
+unless `head_init_std` overrides the head weights. Q, K, V and MLP input biases
+retain their default random draws. RMSNorm gains start at one. This runner keeps
+its FP32 initialization path and configurable embedding precision.
+Hyperball requires nonzero hidden projections because a matrix initialized at
+zero would be constrained to remain zero.
+
 ## Local MPS development
 
 Offline check (no optional dependencies or data downloads):
@@ -97,7 +133,7 @@ Muon reference path retains its original parameter precision.
 
 ### Reference initialization
 
-All optimizer choices use the initialization strategy from the pinned
+With `initialization='reference'`, all optimizer choices use the strategy from the pinned
 `modded_nanogpt_reference/train_gpt_simple.py`:
 
 - Token embeddings: zero-mean Gaussian with std 1.

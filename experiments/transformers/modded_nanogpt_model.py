@@ -97,13 +97,16 @@ class Block(nn.Module):
 class GPT(nn.Module):
     def __init__(self, vocab_size=50304, num_layers=12, model_dim=768,
                  head_dim=128, compute_dtype=torch.float32, *,
-                 head_init_std=0.0, fp32_embedding=False):
+                 head_init_std=0.0, fp32_embedding=False, initialization="reference"):
         super().__init__()
         if model_dim % head_dim or head_dim % 4:
             raise ValueError("model_dim must divide into heads; head_dim must be a multiple of 4")
         self.compute_dtype = compute_dtype
         self.head_init_std = head_init_std
-        self.residual_init_std = 0.0
+        if initialization not in ("reference", "soap_h"):
+            raise ValueError(f"Unknown initialization: {initialization}")
+        self.initialization = initialization
+        self.residual_init_std = 0.0 if initialization == "reference" else None
         self.embed = nn.Embedding(vocab_size, model_dim)
         self.blocks = nn.ModuleList([Block(model_dim, head_dim) for _ in range(num_layers)])
         self.proj = Linear(model_dim, vocab_size)  # deliberately untied
@@ -116,6 +119,27 @@ class GPT(nn.Module):
 
     @torch.no_grad()
     def reset_parameters(self):
+        if self.initialization == "soap_h":
+            # Track 3 #27 starts from PyTorch defaults, including nonzero
+            # biases for Q/K/V and mlp.fc. Only projection biases are zero.
+            for module in self.modules():
+                if isinstance(module, (nn.Linear, nn.Embedding)):
+                    module.reset_parameters()
+                elif isinstance(module, RMSNorm):
+                    module.gains.fill_(1)
+            for block in self.blocks:
+                block.attn.proj.weight.mul_(1.25)
+                block.mlp.fc.weight.mul_(1.5)
+                block.mlp.proj.weight.mul_(3.0)
+                block.attn.proj.bias.zero_()
+                block.mlp.proj.bias.zero_()
+            self.proj.bias.zero_()
+            if self.head_init_std:
+                self.proj.weight.normal_(std=self.head_init_std)
+            else:
+                self.proj.weight.zero_()
+            return
+
         for name, p in self.named_parameters():
             if name.endswith("weight"):
                 if name == "proj.weight":

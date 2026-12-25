@@ -16,6 +16,11 @@ CONFIG = {
     'dtype': 'auto',
     # Opt-in CUDA model compilation
     'compile': False,
+    # 'soap_h' uses nonzero hidden projections and can be tested without Hyperball.
+    'initialization': 'reference',
+    # Gnome only, hidden matrices only. Requires 'soap_h' initialization.
+    'hyperball': False,
+    'hyperball_lr': 0.018,
     # Output weight initialization std (default: reference zero init); overrides only the output
     # head
     'head_init_std': 0.0,
