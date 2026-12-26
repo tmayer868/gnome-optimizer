@@ -179,6 +179,7 @@ def build_optimizers(model, args, device):
                       if args.hyperball else model.parameters())
         gnome = Gnome(
             parameters, **common, hyperball=args.hyperball,
+            coordinate_clip=args.coordinate_clip,
             use_soap_basis=args.use_soap_basis,
             loss="cce_hutchinson" if args.optimizer == "gnome_hutchinson" else "cce",
             shampoo_beta=args.shampoo_beta, precondition_frequency=args.precondition_frequency,
@@ -408,7 +409,8 @@ def run(args):
     print(f"  initialization={args.initialization}; head_init_std={args.head_init_std:g}; "
           f"embedding_weights={model.embed.weight.dtype}", flush=True)
     if args.hyperball:
-        print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0", flush=True)
+        print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0, "
+              f"coordinate_clip={args.coordinate_clip}, trust_region={args.trust_region:g}", flush=True)
         print(f"  AdamW: embed_lr={args.embed_lr:g} head_lr={args.head_lr:g} "
               f"scalar_lr={args.scalar_lr:g} cooldown_frac={args.cooldown_frac:g}", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,

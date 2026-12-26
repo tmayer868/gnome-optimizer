@@ -54,6 +54,8 @@ CONFIG = {
     'max_precond_dim': 4096,
     # Gnome per-tensor RMS update limit. Set to 0 to skip the damping solve.
     'trust_region': 1.0,
+    # Gnome only: clamp each damped coordinate to [-1, 1] before rotating back.
+    'coordinate_clip': True,
     # 0 disables clipping (reference default)
     'max_grad_norm': 0,
     'muon_momentum': 0.95,

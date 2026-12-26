@@ -17,6 +17,8 @@ CONFIG = {
     # Hidden matrices. The published schedule runs longer than training.
     'optimizer': 'gnome_hutchinson',
     'hyperball': True,
+    # Keep the damped Newton direction intact before Hyperball normalization.
+    'coordinate_clip': False,
     'hyperball_lr': 0.018,
     'hyperball_lr_steps': 3200,
     'lr_pow': 1.25,

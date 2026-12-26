@@ -278,6 +278,7 @@ def test_gnome_h_matches_soaph_run1_schedule_and_groups():
         assert group["betas"] == (0.8, 0.95)
         assert group["eps"] == 1e-10 and group["weight_decay"] == 0
     hidden, = gnome.param_groups
+    assert hidden["coordinate_clip"] is False and hidden["trust_radius"] == 1.0
     assert hidden["precondition_frequency"] == 1
     assert hidden["shampoo_beta"] == 0.9 and hidden["betas"] == (0.9, 0.99)
     assert hidden["use_soap_basis"] is False
@@ -339,6 +340,7 @@ def test_gnome_h_config_logs_and_schedule(tmp_path):
     assert hp["hyperball"] and hp["initialization"] == "soap_h"
     assert hp["residual_init_std"] is None and not hp["reference_initialization_matches"]
     assert hp["aux_optimizer"] == "adamw" and hp["aux_gradient_reduction"] == "sum"
+    assert hp["coordinate_clip"] is False
     assert [r["step"] for r in records if r["type"] == "val"] == [0, 4]
     train = [r["metrics"] for r in records if r["type"] == "train"]
     assert train[0]["hyperball_lr"] == args.hyperball_lr

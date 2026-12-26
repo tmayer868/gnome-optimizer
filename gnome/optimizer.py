@@ -13,7 +13,7 @@ Gnome uses the Kronecker eigenbasis from SOAP_ for a diagonal Gauss-Newton step.
    Levenberg-Marquardt damping value ``lambda >= eps`` to target
    ``||m / (v + lambda)||_2 <= trust_radius * sqrt(P)``. Here ``m`` and ``v``
    are the bias-corrected gradient and curvature averages in the rotated
-   basis. Gnome clamps each rotated update coordinate to ``[-1, 1]``,
+   basis. By default Gnome clamps each rotated update coordinate to ``[-1, 1]``,
    rotates back, takes the learning-rate-scaled step, then applies
    decoupled weight decay.
 
@@ -236,8 +236,8 @@ class Gnome(Optimizer):
     Gnome estimates diagonal curvature in a SOAP-style Kronecker eigenbasis.
     The first step for each parameter builds its basis without updating the
     parameter. Later steps divide the bias-corrected gradient average by the
-    damped curvature average, then clamp each rotated coordinate to
-    ``[-1, 1]`` before rotating back.
+    damped curvature average, then optionally clamp each rotated coordinate
+    to ``[-1, 1]`` before rotating back.
 
     Args:
         params: Iterable of parameters or parameter groups.
@@ -252,7 +252,10 @@ class Gnome(Optimizer):
         weight_decay: Decoupled weight decay coefficient. After the update,
             the parameter is multiplied by ``1 - lr * weight_decay`` when
             weight decay is positive.
-        hyperball: For nonzero matrix weights, rescale the damped, clipped
+        coordinate_clip: Clamp the damped update to ``[-1, 1]`` in the
+            eigenbasis before rotating back. Defaults to True. Independent
+            of the damping solve and global gradient clipping.
+        hyperball: For nonzero matrix weights, rescale the damped
             direction to the weight norm before applying the learning rate,
             then restore the original norm. The trust radius controls the
             direction before this rescaling. Requires zero weight decay.
@@ -281,7 +284,7 @@ class Gnome(Optimizer):
             The budget depends only on tensor size. The coordinate clamp
             can only reduce the norm, and the orthonormal rotation preserves
             it. Pass ``None`` to use ``lambda = eps`` and skip the solve.
-            The coordinate clamp still applies.
+            The coordinate clamp still applies if enabled.
         max_grad_norm: If not None, clip the global L2 norm of the main
             gradient (across all parameters, à la
             ``torch.nn.utils.clip_grad_norm_``) to this value each step before
@@ -340,6 +343,7 @@ class Gnome(Optimizer):
         basis_transport: str = "overlap",
         relative_l2_smoothing: float = 1e-4,
         hyperball: bool = False,
+        coordinate_clip: bool = True,
     ):
         if lr < 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -378,6 +382,7 @@ class Gnome(Optimizer):
             use_soap_basis=use_soap_basis,
             basis_transport=basis_transport,
             hyperball=hyperball,
+            coordinate_clip=coordinate_clip,
         )
         super().__init__(params, defaults)
         self._data_format = data_format
@@ -395,6 +400,8 @@ class Gnome(Optimizer):
 
     @staticmethod
     def _validate_param_group(group: dict) -> None:
+        if not isinstance(group["coordinate_clip"], bool):
+            raise ValueError("coordinate_clip must be a bool")
         if not isinstance(group["hyperball"], bool):
             raise ValueError("hyperball must be a bool")
         if group["hyperball"] and group["weight_decay"] != 0:
@@ -522,6 +529,7 @@ class Gnome(Optimizer):
             # Accept checkpoints written with the original misspelled option.
             {"basis_transport": self.defaults["basis_transport"],
              "hyperball": False,
+             "coordinate_clip": True,
              "use_soap_basis": group.get("use_soap_basi", False),
              **{key: value for key, value in group.items() if key != "use_soap_basi"}}
             for group in state_dict["param_groups"]
@@ -1408,16 +1416,9 @@ class Gnome(Optimizer):
         state["lm_lambda"] = lam
         # Newton step in the rotated basis, damped by lam.
 
-        update_unorm = grad_hat / gnd_hat.add(lam)
-        damping = (
-            update_unorm
-            .abs()
-            .clamp(min=0.0, max=1.0)
-        )
-
-        update_rot = torch.sign(grad_hat) * damping
-        # Clamping in the rotated basis can only reduce the L2 norm.
-        # The orthonormal rotation back preserves the resulting norm.
+        update_rot = grad_hat / gnd_hat.add(lam)
+        if group["coordinate_clip"]:
+            update_rot.clamp_(-1.0, 1.0)
         update = self._project_back(
             update_rot, state,
             merge_dims=group["merge_dims"],

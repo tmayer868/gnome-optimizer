@@ -98,9 +98,11 @@ match its GGN normalization. Gnome uses betas (0.9, 0.99), factor decay 0.9,
 epsilon 1e-8 and a basis refresh every step. With `use_soap_basis=False`,
 the Hutchinson surrogate gradient supplies both the Kronecker factors and
 the diagonal curvature estimate. This pass uses five sequences before either
-optimizer updates. Gnome retains damping
-and rotated coordinate clipping before Hyperball rescales each matrix update
-and restores the weight norm. Logs record all four rates.
+optimizer updates. The GNOME-H preset sets `coordinate_clip=False` so the
+full damped Newton direction reaches Hyperball. The trust region stays fixed
+at 1.0. Set `coordinate_clip=True` to restore the previous ±1 clamp in the
+rotated basis. Hyperball still rescales the update and restores each weight
+norm in both runs. Logs record the clipping setting and all four rates.
 
 With `hyperball=True`, `hyperball_lr`, `hyperball_lr_steps` and `lr_pow`
 control hidden updates. The auxiliary groups use `embed_lr`, `head_lr`,
