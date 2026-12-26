@@ -89,7 +89,8 @@ The zero-initialized head therefore starts learning on step two.
 | Schedule | Polynomial, power 1.25 over 3,200 steps | Linear cooldown over final 40% |
 | Trust region | `hyperball_trust_region=1.0` | `trust_region=1.0` |
 | Betas | `hyperball_beta1=0.9`, `hyperball_beta2=0.99` | `beta1=0.9`, `beta2=0.99` |
-| Basis refresh interval | 1 | 5 |
+| Epsilon | 1e-18 | 1e-18 |
+| Basis refresh interval | 1 | 1 |
 | Factor decay | 0.9 | 0.99 |
 | Weight decay | Fixed at zero | 0.01 |
 

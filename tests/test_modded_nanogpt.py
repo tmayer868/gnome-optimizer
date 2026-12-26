@@ -355,9 +355,13 @@ def test_all_gnome_preset_splits_hyperball_and_ordinary_settings():
     config = Path(bench.__file__).parents[1] / "configs/transformers/modded_nanogpt_gnome_h_all.py"
     args = bench.parse_args(["--config", str(config)])
     assert args.hyperball_aux_optimizer == "gnome" and args.fp32_embedding
+    assert args.log_every == 1
+    assert args.hyperball_eps == args.eps == 1e-18
+    assert args.hyperball_precondition_frequency == args.precondition_frequency == 1
     assert (args.hyperball_beta1, args.hyperball_beta2) == (0.9, 0.99)
     assert not args.hyperball_use_soap_basis
     args = bench.parse_args(dict(vars(args), hyperball_beta1=0.8, hyperball_beta2=0.97,
+                                 hyperball_eps=1e-8, eps=1e-12, precondition_frequency=5,
                                  hyperball_trust_region=0.25, use_soap_basis=True,
                                  hyperball_max_precond_dim=32, trust_region=0))
     model = GPT(32, 1, 16, 8, initialization=args.initialization)

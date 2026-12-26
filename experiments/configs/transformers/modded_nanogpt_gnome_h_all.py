@@ -5,6 +5,7 @@ from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG as GN
 CONFIG = {
     **GNOME_H,
     'hyperball_aux_optimizer': 'gnome',
+    'log_every': 1,
 
     # GNOME-H: Q, K, V, attention output and both MLP matrices in every block.
     # Weight decay is always zero for these fixed-norm matrices.
@@ -14,7 +15,7 @@ CONFIG = {
     'hyperball_trust_region': 1.0,
     'hyperball_beta1': 0.9,
     'hyperball_beta2': 0.99,
-    'hyperball_eps': 1e-8,
+    'hyperball_eps': 1e-18,
     'hyperball_shampoo_beta': 0.9,
     'hyperball_precondition_frequency': 1,
     'hyperball_max_precond_dim': 4096,
@@ -29,9 +30,9 @@ CONFIG = {
     'trust_region': 1.0,
     'beta1': 0.9,
     'beta2': 0.99,
-    'eps': 1e-12,
+    'eps': 1e-18,
     'shampoo_beta': 0.99,
-    'precondition_frequency': 5,
+    'precondition_frequency': 1,
     'max_precond_dim': 4096,
     'use_soap_basis': False,
 }
