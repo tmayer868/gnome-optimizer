@@ -91,7 +91,7 @@ The zero-initialized head therefore starts learning on step two.
 | Betas | `hyperball_beta1=0.9`, `hyperball_beta2=0.99` | `beta1=0.9`, `beta2=0.99` |
 | Epsilon | 1e-18 | 1e-18 |
 | Basis refresh interval | 1 | 1 |
-| Factor decay | 0.9 | 0.99 |
+| Factor decay | 0.99 | 0.99 |
 | Weight decay | Fixed at zero | 0.01 |
 
 Edit the two sections of `modded_nanogpt_gnome_h_all.py` independently.

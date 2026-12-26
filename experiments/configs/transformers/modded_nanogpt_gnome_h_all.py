@@ -16,7 +16,7 @@ CONFIG = {
     'hyperball_beta1': 0.9,
     'hyperball_beta2': 0.99,
     'hyperball_eps': 1e-18,
-    'hyperball_shampoo_beta': 0.9,
+    'hyperball_shampoo_beta': 0.99,
     'hyperball_precondition_frequency': 1,
     'hyperball_max_precond_dim': 4096,
     'hyperball_use_soap_basis': False,
