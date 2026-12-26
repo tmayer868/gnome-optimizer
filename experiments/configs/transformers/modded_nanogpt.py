@@ -95,6 +95,9 @@ CONFIG = {
     # Offline development check, requires preset dev
     'synthetic': False,
     'runs_dir': 'runs',
+    # Replace this run's checkpoint after each successful validation.
     'save_checkpoint': False,
+    # A validation .pt file starts a new run at the next update.
+    'resume_from': None,
     'quiet': False,
 }

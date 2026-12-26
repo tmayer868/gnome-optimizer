@@ -30,6 +30,7 @@ from experiments.common import DIVERGED_EXIT, RunLogger, diverged, pick_device
 from experiments.transformers.fineweb_data import (
     DATASET_REPO, MAX_TRAIN_SHARDS, SyntheticStream, TokenStream, prepare_shards,
 )
+from experiments.transformers.modded_nanogpt_checkpoint import restore_checkpoint, save_checkpoint
 from experiments.transformers.modded_nanogpt_model import GPT, Muon, UPSTREAM_REVISION
 from gnome import Gnome, HutchinsonBatch
 
@@ -354,6 +355,7 @@ def source_bundle(path):
     """Capture dirty/local sources too; a git SHA alone cannot reproduce them."""
     root = Path(__file__).resolve().parents[2]
     sources = [Path(__file__), Path(__file__).with_name("modded_nanogpt_model.py"),
+               Path(__file__).with_name("modded_nanogpt_checkpoint.py"),
                Path(__file__).with_name("fineweb_data.py"), root / "pyproject.toml",
                root / "experiments/configs/transformers/modded_nanogpt.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py",
@@ -385,6 +387,8 @@ def run(args):
     if args.download_only:
         data_sources(args)
         return None
+    if args.resume_from is not None and not Path(args.resume_from).is_file():
+        raise FileNotFoundError(f"Missing validation checkpoint: {args.resume_from}")
     device = select_device(args.device)
     dtype = select_dtype(args.dtype, device)
     if args.compile and device.type != "cuda":
@@ -441,6 +445,13 @@ def run(args):
     if not args.synthetic:
         config["data_shards"] = [{"name": p.name, "tokens": n} for stream in (train, validation)
                                  for p, n in zip(stream.files, stream.counts)]
+    state = dict(config=config, model=model, optimizers=optimizers, train=train,
+                 auxiliary_rng=auxiliary_rng, device=device)
+    start_step, training_seconds = 0, 0.0
+    if args.resume_from is not None:
+        start_step, training_seconds = restore_checkpoint(args.resume_from, **state)
+        print(f"  Resuming {args.resume_from} at update {start_step + 1}/{args.steps} "
+              f"(val_loss={config['resume_val_loss']:.5f})", flush=True)
     print(f"[{EXPERIMENT}] {variant} | {device} | {dtype} | {config['n_params']:,} parameters", flush=True)
     print(f"  {args.batch_tokens:,} tokens/step; {config['microbatches_per_step']} microbatches; "
           f"reference configuration matches: {matches}; extra curvature pass: {extra_pass}", flush=True)
@@ -455,25 +466,35 @@ def run(args):
               f"over {args.trust_region_decay_steps} steps", flush=True)
     if args.hyperball:
         print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0, "
-              f"coordinate_clip={args.coordinate_clip}, trust_region={trust_region_at_step(args, 0):g}", flush=True)
+              f"coordinate_clip={args.coordinate_clip}, trust_region={trust_region_at_step(args, start_step):g}", flush=True)
         print(f"  AdamW: embed_lr={args.embed_lr:g} head_lr={args.head_lr:g} "
               f"scalar_lr={args.scalar_lr:g} cooldown_frac={args.cooldown_frac:g}", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,
                    runs_dir=str(args.runs_dir), run_id=run_id) as log:
-        training_seconds = 0.0
-        completed_steps = 0
+        completed_steps = start_step
+        checkpoint = None
         final_val_loss = float("nan")
-        for step in range(args.steps + 1):
+        for step in range(start_step, args.steps + 1):
             interval = args.val_every or (125 if step / args.steps < 0.9 else 25)
-            if (step > 0 or args.hyperball) and (step == args.steps or step % interval == 0):
+            already_validated = args.resume_from is not None and step == start_step
+            if (not already_validated and (step > 0 or args.hyperball)
+                    and (step == args.steps or step % interval == 0)):
                 final_val_loss = evaluate(forward_model, val_batch, args.microbatch_size, device,
                                           summed_loss=args.hyperball)
+                checkpoint = None
+                if args.save_checkpoint and not diverged(final_val_loss):
+                    dest = output / f"{run_id}.pt"
+                    save_checkpoint(dest, run_id=run_id, step=step, val_loss=final_val_loss,
+                                    training_seconds=training_seconds, **state)
+                    checkpoint = str(dest)
                 log.log_val(step, loss=final_val_loss,
                             ppl=math.exp(min(final_val_loss, 80)), training_seconds=training_seconds,
-                            tokens_seen=step * args.batch_tokens)
+                            tokens_seen=step * args.batch_tokens, checkpoint=checkpoint)
                 if not args.quiet:
                     print(f"  step {step}/{args.steps} val_loss={final_val_loss:.5f} "
                           f"training_seconds={training_seconds:.2f}", flush=True)
+                    if checkpoint:
+                        print(f"  checkpoint={checkpoint}", flush=True)
                 if diverged(final_val_loss):
                     log.finish(completed=False, diverged=True, completed_steps=completed_steps,
                                training_seconds=training_seconds)
@@ -511,11 +532,6 @@ def run(args):
                                     if key != "lr" or not args.hyperball)
                 print(f"  step {completed_steps}/{args.steps} loss={loss:.5f} "
                       f"{settings} {elapsed:.2f}s", flush=True)
-        checkpoint = None
-        if args.save_checkpoint:
-            checkpoint = str(output / f"{run_id}.pt")
-            torch.save(dict(model=model.state_dict(), optimizers=[o.state_dict() for o in optimizers],
-                            config=config, step=completed_steps), checkpoint)
         path = log.finish(completed=True, completed_steps=completed_steps, final_val_loss=final_val_loss,
                           target_reached=final_val_loss < 3.28, training_seconds=training_seconds,
                           tokens_seen=completed_steps * args.batch_tokens, checkpoint=checkpoint)

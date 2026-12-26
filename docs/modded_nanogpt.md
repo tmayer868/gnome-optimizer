@@ -77,7 +77,7 @@ uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
 
 The preset follows [Track 3 #27, SOAP-H trial 1](https://github.com/KellerJordan/modded-nanogpt/blob/master/records/track_3_optimization/results/20260518_soaph/SOAPH_run1.txt#L430-L612)
 with GNOME-H on the hidden matrices. It uses seed 1, CUDA compilation, BF16
-embeddings, and eight microbatches of 64 sequences. Validation runs before
+embeddings, and 32 microbatches of 16 sequences. Validation runs before
 training, every 125 steps until the last 10%, every 25 steps thereafter, and
 at step 3,125. The published trial used a single H100 NVL. If memory is tight,
 lowering `microbatch_size` preserves the global token budget but changes
@@ -94,7 +94,7 @@ All groups use zero weight decay. AdamW uses betas (0.8, 0.95), epsilon
 1e-10, and summed token gradients from the shared main backward pass. AdamW
 updates on the first step while Gnome initializes its basis. For Gnome only,
 the runner divides the accumulated gradients by the global token count to
-match its GGN normalization. Gnome uses betas (0.9, 0.99), factor decay 0.9,
+match its GGN normalization. Gnome uses betas (0.9, 0.99), factor decay 0.99,
 epsilon 1e-8 and a basis refresh every step. With `use_soap_basis=False`,
 the Hutchinson surrogate gradient supplies both the Kronecker factors and
 the diagonal curvature estimate. This pass uses five sequences before either
@@ -307,10 +307,47 @@ an exact FLOP measurement. Gnome's auxiliary sequences are sampled without
 replacement from the intact main batch using a separate RNG.
 
 A companion source ZIP captures the experiment and optimizer code, including
-uncommitted local changes. `save_checkpoint` saves final model/optimizer states
-and configuration; automatic training resume is not implemented.
-Use `--help` for learning rates, damping, momentum, preconditioner size/frequency,
-trust radius, evaluation cadence, data paths, and architecture overrides.
+uncommitted local changes. Use a Python config file to override training settings.
 Architecture/data-budget overrides are reflected in
 `reference_configuration_matches`; this flag is not a certification of submission
 eligibility or a verification of data provenance.
+
+### Branch from a validation checkpoint
+
+Both GNOME-H presets enable `save_checkpoint=True`. Each successful validation
+replaces `runs/modded_nanogpt/<run_id>.pt` with the latest state, even if loss
+increases. The console and JSONL validation records give its path.
+The file contains the model, all optimizer
+states, resolved configuration, completed steps, validation loss, training time,
+training cursor and random generator states. Training time excludes checkpoint
+writes. Older final-only files lack the stream and RNG states needed for resume.
+
+Allow roughly 4.1 GB per trained GNOME-H run and another 4.1 GB temporarily
+during each save. The runner finishes writing a temporary file before replacing
+the previous checkpoint. To keep a particular step while training continues,
+copy the file before the next validation.
+
+To test a slower hidden LR decay for the last 300 updates, copy the checkpoint
+at step 2,825 to `step2825.pt`. Copy the original config and add these overrides
+after its `CONFIG` definition.
+
+```python
+CONFIG.update(
+    resume_from="runs/modded_nanogpt/step2825.pt",
+    steps=3125,
+    lr_pow=1.0,
+)
+```
+
+Run the module with `--config` pointing to the copy. It creates a new run ID,
+log and rolling checkpoint, records the parent run and starts at update 2,826.
+The parent stays intact. To save disk for a trial, set `save_checkpoint=False`
+in the copy. You can still load the parent and log validation losses.
+
+Schedules use the absolute step. `steps` is the total target. New rates,
+betas, clipping, trust region and preconditioner settings take effect on the
+next update with the existing moments and basis. Changing a schedule can cause
+an immediate LR jump. For an unchanged control, keep the same config, including
+microbatch sizes and chunking. Resume requires compatible architecture, optimizer
+layout, seed, token budgets, device type, precision and training shards.
+Changing GPU models or kernels can introduce numerical differences.

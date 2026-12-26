@@ -52,6 +52,21 @@ class TokenStream:
         self.file_index, self.position = 0, 0
         self.tokens = None
 
+    def state_dict(self):
+        return dict(file_index=self.file_index, position=self.position,
+                    shards=[(p.name, n) for p, n in zip(self.files, self.counts)])
+
+    def load_state_dict(self, state):
+        index, position = state["file_index"], state["position"]
+        shards = self.state_dict()["shards"]
+        # A longer run may have fetched additional shards at the end.
+        overlap = min(len(shards), len(state["shards"]))
+        if not 0 <= index < overlap or shards[:overlap] != state["shards"][:overlap]:
+            raise ValueError("Training shards differ from the checkpoint")
+        if not 0 <= position < self.counts[index] or position % self.batch_tokens:
+            raise ValueError("Invalid checkpoint token position")
+        self.file_index, self.position, self.tokens = index, position, None
+
     def next_batch(self):
         while self.file_index < len(self.files):
             if self.position + self.batch_tokens + 1 >= self.counts[self.file_index]:
@@ -113,6 +128,12 @@ class SyntheticStream:
 
     def reset(self):
         self.generator = torch.Generator().manual_seed(self.seed)
+
+    def state_dict(self):
+        return {"rng": self.generator.get_state()}
+
+    def load_state_dict(self, state):
+        self.generator.set_state(state["rng"])
 
     def next_batch(self):
         data = torch.randint(self.vocab_size, (self.batch_tokens + 1,), generator=self.generator)

@@ -9,9 +9,10 @@ CONFIG = {
     'dtype': 'bfloat16',
     'fp32_embedding': False,
     'compile': True,
-    'microbatch_size': 64,
+    'microbatch_size': 16,
     'steps': 3125,
     'log_every': 1,
+    'save_checkpoint': True,
     'initialization': 'soap_h',
 
     # Hidden matrices. The published schedule runs longer than training.
@@ -30,7 +31,7 @@ CONFIG = {
     'beta1': 0.9,
     'beta2': 0.99,
     'use_soap_basis': False,
-    'shampoo_beta': 0.9,
+    'shampoo_beta': 0.99,
     'eps': 1e-8,
     'precondition_frequency': 1,
 

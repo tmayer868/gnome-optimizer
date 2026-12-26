@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 import math
 from pathlib import Path
+import shutil
 import sys
 from types import SimpleNamespace
 
@@ -302,7 +303,7 @@ def test_gnome_h_matches_soaph_run1_schedule_and_groups():
     config = Path(bench.__file__).parents[1] / "configs/transformers/modded_nanogpt_gnome_h.py"
     args = bench.parse_args(["--config", str(config)])
     assert args.hyperball and args.initialization == "soap_h" and args.hyperball_lr == 0.018
-    assert (args.steps, args.seed, args.microbatch_size) == (3125, 1, 64)
+    assert (args.steps, args.seed, args.microbatch_size) == (3125, 1, 16)
     assert args.compile and args.dtype == "bfloat16" and not args.fp32_embedding
     assert all(getattr(args, key) == value for key, value in bench.REFERENCE.items())
     model = GPT(32, 1, 16, 8, initialization=args.initialization)
@@ -314,7 +315,7 @@ def test_gnome_h_matches_soaph_run1_schedule_and_groups():
     hidden, = gnome.param_groups
     assert hidden["coordinate_clip"] is True and hidden["trust_radius"] == 100.0
     assert hidden["precondition_frequency"] == 1
-    assert hidden["shampoo_beta"] == 0.9 and hidden["betas"] == (0.9, 0.99)
+    assert hidden["shampoo_beta"] == 0.99 and hidden["betas"] == (0.9, 0.99)
     assert hidden["use_soap_basis"] is False
     for step in range(3125):
         rates = bench.set_learning_rates(opts, args, step)
@@ -359,7 +360,7 @@ def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means(monkeypat
         main, surrogate = gradients[p]
         torch.testing.assert_close(main, q.grad / y.numel())
         basis = main if use_soap_basis else surrogate
-        torch.testing.assert_close(opts[1].state[p]["GG"][0], 0.1 * (basis @ basis.T))
+        torch.testing.assert_close(opts[1].state[p]["GG"][0], (1 - args.shampoo_beta) * (basis @ basis.T))
     assert all(p.grad is None for p in model.parameters())
 
 
@@ -611,6 +612,114 @@ def test_end_to_end_logs_and_checkpoint(tmp_path, optimizer):
     assert records[-1]["training_seconds"] > 0
     checkpoint = torch.load(records[-1]["checkpoint"], weights_only=True)
     assert checkpoint["step"] == 3
+
+
+def _run_records(args):
+    return [json.loads(line) for line in bench.run(args).read_text().splitlines()]
+
+
+@pytest.mark.parametrize("real_data", [False, True])
+def test_gnome_h_validation_resume_reproduces_uninterrupted_run(tmp_path, real_data, monkeypatch):
+    from experiments.configs.transformers.modded_nanogpt_gnome_h_3070 import CONFIG
+
+    args = bench.parse_args(dict(CONFIG, device="cpu", dtype="float32", compile=False,
+                                 preset="dev", steps=6, val_every=2, n_layer=1, n_embd=16,
+                                 head_dim=8, seq_len=4, vocab_size=32, batch_tokens=20,
+                                 val_tokens=20, trust_region_decay_steps=5, aux_vocab_chunk_size=7,
+                                 runs_dir=tmp_path, data_dir=tmp_path, synthetic=not real_data))
+    if real_data:
+        write_shard(tmp_path / "fineweb_val_000000.bin", np.arange(22) % 32)
+        # Resume partway through the first shard and cross a discarded tail.
+        for i in (1, 2):
+            write_shard(tmp_path / f"fineweb_train_{i:06d}.bin", (np.arange(62) + i) % 32)
+    # Keep a copy for branching while the parent continues overwriting its file.
+    saved_step = tmp_path / "step2.pt"
+    save = bench.save_checkpoint
+
+    def copy_at_step_two(path, **kwargs):
+        save(path, **kwargs)
+        if kwargs["step"] == 2:
+            shutil.copyfile(path, saved_step)
+
+    monkeypatch.setattr(bench, "save_checkpoint", copy_at_step_two)
+    records = _run_records(args)
+    vals = [r for r in records if r["type"] == "val"]
+    assert [r["step"] for r in vals] == [0, 2, 4, 6]
+    paths = [Path(r["metrics"]["checkpoint"]) for r in vals]
+    assert len(set(paths)) == 1
+    assert list((tmp_path / bench.EXPERIMENT).glob("*.pt")) == [paths[0]]
+    assert str(paths[-1]) == records[-1]["checkpoint"]
+    args.resume_from = saved_step
+    branch = _run_records(args)
+    hp = branch[0]["hyperparameters"]
+    assert hp["parent_run_id"] == records[0]["run_id"] != branch[0]["run_id"]
+    assert hp["resume_step"] == 2 and hp["resume_val_loss"] == vals[1]["metrics"]["loss"]
+    assert [(r["type"], r["step"], r["metrics"]["loss"]) for r in branch[1:-1]] == [
+        (r["type"], r["step"], r["metrics"]["loss"]) for r in records[1:-1] if r["step"] > 2]
+    expected = torch.load(paths[-1], weights_only=True)
+    assert expected["step"] == 6
+    actual = torch.load(branch[-1]["checkpoint"], weights_only=True)
+    for key in ("model", "cpu_rng", "auxiliary_rng"):
+        torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
+    for a, b in zip(actual["optimizers"], expected["optimizers"]):
+        assert a["param_groups"] == b["param_groups"] and a.get("gnome") == b.get("gnome")
+        torch.testing.assert_close(a["state"], b["state"], rtol=0, atol=0)
+    if real_data:
+        assert actual["train"] == expected["train"]
+    else:
+        assert torch.equal(actual["train"]["rng"], expected["train"]["rng"])
+
+
+def test_branch_preserves_state_and_applies_new_settings(tmp_path):
+    args = tiny_args("gnome_hutchinson", "--hyperball", "--initialization", "soap_h",
+                     "--steps", "3", "--val-every", "1", "--save-checkpoint",
+                     "--runs-dir", str(tmp_path))
+    parent = _run_records(args)
+    args.resume_from = Path(parent[-1]["checkpoint"])
+    args.steps = 5
+    original = torch.load(args.resume_from, weights_only=True)
+    assert original["step"] == 3
+    args.hyperball_lr, args.lr_pow, args.embed_lr = 0.008, 0.6, 0.05
+    args.lr = args.hyperball_lr
+    args.precondition_frequency, args.shampoo_beta = 7, 0.87
+    args.beta2, args.trust_region = 0.96, 0.4
+    args.coordinate_clip = False
+    branch = _run_records(args)
+    first = branch[1]["metrics"]
+    assert branch[1]["step"] == 4
+    assert first["hyperball_lr"] == pytest.approx(0.008 * (1 - 3 / args.hyperball_lr_steps)**0.6)
+    assert first["trust_region"] == 0.4
+    result = torch.load(branch[-1]["checkpoint"], weights_only=True)
+    adam, hidden = result["optimizers"]
+    assert adam["param_groups"][0]["initial_lr"] == 0.05
+    assert hidden["gnome"]["step_count"] == 5
+    assert hidden["param_groups"][0]["betas"][1] == 0.96
+    assert not hidden["param_groups"][0]["coordinate_clip"]
+    assert all(s["shampoo_beta"] == 0.87 and s["precondition_frequency"] == 7
+               for s in hidden["state"].values())
+    assert torch.load(args.resume_from, weights_only=True)["step"] == 3
+    args.head_dim = 4
+    with pytest.raises(ValueError, match="head_dim"):
+        bench.run(args)
+
+
+def test_checkpoint_failure_keeps_previous_rolling_file(tmp_path, monkeypatch):
+    args = tiny_args("adamw", "--val-every", "1", "--runs-dir", str(tmp_path),
+                     "--save-checkpoint")
+    save = torch.save
+
+    def fail_second(snapshot, path):
+        if snapshot["step"] == 2:
+            path.write_bytes(b"partial")
+            raise OSError("disk full")
+        save(snapshot, path)
+
+    monkeypatch.setattr(torch, "save", fail_second)
+    with pytest.raises(OSError, match="disk full"):
+        bench.run(args)
+    rolling, = tmp_path.rglob("*.pt")
+    assert torch.load(rolling, weights_only=True)["step"] == 1
+    assert not list(tmp_path.rglob("*.tmp"))
 
 
 def test_real_shard_run_and_exhaustion_preflight(tmp_path):
