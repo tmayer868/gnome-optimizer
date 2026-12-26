@@ -99,24 +99,10 @@ def parse_args(argv=None):
             p.error("hyperball requires a Gnome optimizer")
         if args.initialization != "soap_h":
             p.error("hyperball requires initialization='soap_h' to avoid frozen zero projections")
-        for field in ("lr_pow", "trust_region", "beta1", "beta2", "eps", "shampoo_beta",
-                      "precondition_frequency", "max_precond_dim", "use_soap_basis"):
-            key = f"hyperball_{field}"
-            if getattr(args, key) is None:
-                setattr(args, key, getattr(args, field))
-        if args.hyperball_lr_steps < args.steps or args.hyperball_lr_pow <= 0:
-            p.error("GNOME-H requires hyperball_lr_steps >= steps and a positive hyperball_lr_pow")
-        for key in ("hyperball_beta1", "hyperball_beta2", "hyperball_shampoo_beta"):
-            if not 0 <= getattr(args, key) < 1:
-                p.error(f"{key} must be in [0, 1)")
-        for key in ("hyperball_eps", "hyperball_precondition_frequency", "hyperball_max_precond_dim"):
-            if getattr(args, key) <= 0:
-                p.error(f"{key} must be positive")
-        if args.hyperball_trust_region < 0:
-            p.error("hyperball_trust_region must be nonnegative")
-        if args.hyperball_aux_optimizer == "adamw":
-            args.lr = args.hyperball_lr
-            args.weight_decay = 0.0
+        if args.hyperball_lr_steps < args.steps or not math.isfinite(args.lr_pow) or args.lr_pow <= 0:
+            p.error("GNOME-H requires hyperball_lr_steps >= steps and a positive finite lr_pow")
+        args.lr = args.hyperball_lr
+        args.weight_decay = 0.0
     if args.download_shards is not None and not 0 <= args.download_shards <= MAX_TRAIN_SHARDS:
         p.error(f"download_shards must be None or between 0 and {MAX_TRAIN_SHARDS}")
     if args.download_only and args.download_shards == 0:
@@ -189,23 +175,10 @@ def build_optimizers(model, args, device):
     common = dict(lr=args.lr, weight_decay=args.weight_decay,
                   betas=(args.beta1, args.beta2), eps=args.eps)
     if args.optimizer.startswith("gnome"):
-        parameters = model.parameters()
-        if args.hyperball:
-            hidden = [p for p in model.blocks.parameters() if p.ndim == 2]
-            parameters = [dict(
-                params=hidden, hyperball=True, lr=args.hyperball_lr, weight_decay=0.0,
-                betas=(args.hyperball_beta1, args.hyperball_beta2), eps=args.hyperball_eps,
-                trust_radius=args.hyperball_trust_region or None,
-                shampoo_beta=args.hyperball_shampoo_beta,
-                precondition_frequency=args.hyperball_precondition_frequency,
-                max_precond_dim=args.hyperball_max_precond_dim,
-                use_soap_basis=args.hyperball_use_soap_basis,
-            )]
-            if args.hyperball_aux_optimizer == "gnome":
-                hidden_set = set(hidden)
-                parameters.append(dict(params=[p for p in model.parameters() if p not in hidden_set]))
+        parameters = ([p for p in model.blocks.parameters() if p.ndim == 2]
+                      if args.hyperball else model.parameters())
         gnome = Gnome(
-            parameters, **common,
+            parameters, **common, hyperball=args.hyperball,
             use_soap_basis=args.use_soap_basis,
             loss="cce_hutchinson" if args.optimizer == "gnome_hutchinson" else "cce",
             shampoo_beta=args.shampoo_beta, precondition_frequency=args.precondition_frequency,
@@ -213,9 +186,7 @@ def build_optimizers(model, args, device):
             norm_free=False,
             trust_radius=args.trust_region or None, max_grad_norm=args.max_grad_norm or None,
         )
-        optimizers = [gnome]
-        if args.hyperball and args.hyperball_aux_optimizer == "adamw":
-            optimizers.insert(0, auxiliary_adamw(model, args, device))
+        optimizers = [auxiliary_adamw(model, args, device), gnome] if args.hyperball else [gnome]
     elif args.optimizer == "soap":
         optimizers = [SOAP(model.parameters(), **common, shampoo_beta=args.shampoo_beta,
                            precondition_frequency=args.precondition_frequency,
@@ -246,13 +217,12 @@ def set_learning_rates(optimizers, args, step):
             scale = multiplier
             if group.get("hyperball"):
                 # #27 uses step / 3200 even though the final update is step 3124.
-                scale = (1 - step / args.hyperball_lr_steps) ** args.hyperball_lr_pow
+                scale = (1 - step / args.hyperball_lr_steps) ** args.lr_pow
             group["lr"] = group["initial_lr"] * scale
     if args.hyperball:
-        lr = optimizers[-1].param_groups[0]["lr"]
-        if args.hyperball_aux_optimizer == "gnome":
-            return dict(lr=optimizers[0].param_groups[1]["lr"], hyperball_lr=lr)
-        embed, head, scalar = optimizers[0].param_groups
+        adamw, hidden = optimizers
+        embed, head, scalar = adamw.param_groups
+        lr = hidden.param_groups[0]["lr"]
         return dict(lr=lr, hyperball_lr=lr, embed_lr=embed["lr"],
                     head_lr=head["lr"], scalar_lr=scalar["lr"])
     return dict(lr=args.lr * multiplier)
@@ -285,18 +255,17 @@ def train_step(model, optimizers, batch, args, device, aux_generator):
         indices = torch.randperm(len(inputs), generator=aux_generator)[:args.aux_batch_size]
         auxiliary = make_closure(inputs[indices], targets[indices])
         if args.hyperball:
-            gnome = optimizers[-1]
+            adamw, hidden = optimizers
             model.zero_grad(set_to_none=True)
             loss_value = _summed_token_loss(model, batch, args.microbatch_size, device, backward=True)
             if not diverged(loss_value):
-                # Both Gnome groups share a single curvature pass. If present,
-                # AdamW consumes summed gradients unchanged.
-                for group in gnome.param_groups:
+                # AdamW consumes the summed gradients unchanged. Only Gnome
+                # needs a token mean to match its normalized GGN estimate.
+                for group in hidden.param_groups:
                     for p in group["params"]:
                         p.grad.div_(targets.numel())
-                gnome.step_from_grads(auxiliary)
-                if args.hyperball_aux_optimizer == "adamw":
-                    optimizers[0].step()
+                hidden.step_from_grads(auxiliary)
+                adamw.step()
             model.zero_grad(set_to_none=True)
             return loss_value
         closures = [make_closure(inputs[i:i + args.microbatch_size], targets[i:i + args.microbatch_size])
@@ -349,8 +318,7 @@ def source_bundle(path):
     sources = [Path(__file__), Path(__file__).with_name("modded_nanogpt_model.py"),
                Path(__file__).with_name("fineweb_data.py"), root / "pyproject.toml",
                root / "experiments/configs/transformers/modded_nanogpt.py",
-               root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py",
-               root / "experiments/configs/transformers/modded_nanogpt_gnome_h_all.py"]
+               root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py"]
     for folder in ("gnome", "experiments/baselines", "experiments/common",
                    "experiments/transformers/modded_nanogpt_reference"):
         sources += [p for p in (root / folder).rglob("*") if p.suffix == ".py" or p.name == "LICENSE"]
@@ -405,7 +373,7 @@ def run(args):
     extra_pass = args.optimizer.startswith("gnome")
     matches = not args.synthetic and all(getattr(args, k) == v for k, v in REFERENCE.items())
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    variant = args.optimizer + (f"_hyperball_{args.hyperball_aux_optimizer}" if args.hyperball else "")
+    variant = args.optimizer + ("_hyperball_adamw" if args.hyperball else "")
     run_id = f"{EXPERIMENT}_{variant}_seed{args.seed}_{uuid.uuid4().hex[:12]}"
     output = args.runs_dir / EXPERIMENT
     output.mkdir(parents=True, exist_ok=True)
@@ -427,12 +395,9 @@ def run(args):
         submission_ready=False,  # requires upstream-format log packaging and statistical evidence
     )
     if args.hyperball:
-        adamw_aux = args.hyperball_aux_optimizer == "adamw"
-        aux_group = optimizers[0].param_groups[0 if adamw_aux else 1]
-        config.update(aux_optimizer=args.hyperball_aux_optimizer,
-                      aux_betas=aux_group["betas"], aux_eps=aux_group["eps"],
-                      aux_gradient_reduction="sum" if adamw_aux else "token_mean",
-                      hidden_lr_schedule="polynomial",
+        adam_group = optimizers[0].param_groups[0]
+        config.update(aux_optimizer="adamw", aux_betas=adam_group["betas"], aux_eps=adam_group["eps"],
+                      aux_gradient_reduction="sum", hidden_lr_schedule="polynomial",
                       aux_lr_schedule=args.lr_schedule, comparison_run="Track 3 #27 SOAPH_run1")
     if not args.synthetic:
         config["data_shards"] = [{"name": p.name, "tokens": n} for stream in (train, validation)
@@ -444,12 +409,8 @@ def run(args):
           f"embedding_weights={model.embed.weight.dtype}", flush=True)
     if args.hyperball:
         print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0", flush=True)
-        if args.hyperball_aux_optimizer == "adamw":
-            print(f"  AdamW: embed_lr={args.embed_lr:g} head_lr={args.head_lr:g} "
-                  f"scalar_lr={args.scalar_lr:g} cooldown_frac={args.cooldown_frac:g}", flush=True)
-        else:
-            print(f"  Gnome on remaining parameters: lr={args.lr:g}, weight_decay={args.weight_decay:g}",
-                  flush=True)
+        print(f"  AdamW: embed_lr={args.embed_lr:g} head_lr={args.head_lr:g} "
+              f"scalar_lr={args.scalar_lr:g} cooldown_frac={args.cooldown_frac:g}", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,
                    runs_dir=str(args.runs_dir), run_id=run_id) as log:
         training_seconds = 0.0
@@ -490,7 +451,7 @@ def run(args):
                 raise SystemExit(DIVERGED_EXIT)
             if not args.quiet and (completed_steps % args.log_every == 0 or completed_steps == args.steps):
                 lr_text = " ".join(f"{key}={value:.3e}" for key, value in rates.items()
-                                   if key != "lr" or not args.hyperball or args.hyperball_aux_optimizer == "gnome")
+                                   if key != "lr" or not args.hyperball)
                 print(f"  step {completed_steps}/{args.steps} loss={loss:.5f} "
                       f"{lr_text} {elapsed:.2f}s", flush=True)
         checkpoint = None

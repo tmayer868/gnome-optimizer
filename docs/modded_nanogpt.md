@@ -55,7 +55,7 @@ inline in the upstream logfile format. This runner instead produces the project'
 JSONL logs plus a source ZIP, and marks every run `submission_ready=false`.
 
 Gnome Fisher/Hutchinson and SOAP apply to all model parameters by default.
-GNOME-H can use AdamW or ordinary Gnome for the remaining parameters. Gnome and
+GNOME-H uses auxiliary AdamW as described below. Gnome and
 SOAP spend their first call initializing preconditioners. That call counts toward
 the step and data budgets. Their starting hyperparameters are exploratory,
 not claimed to be tuned benchmark baselines. The standalone AdamW option is
@@ -68,44 +68,7 @@ its curvature normalization. Clipping is off by default.
 
 ## Experimental GNOME-H
 
-### GNOME-H with ordinary Gnome on the remaining weights
-
-From the repository root, run the all-Gnome config on one GPU.
-
-```bash
-uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
-  --config experiments/configs/transformers/modded_nanogpt_gnome_h_all.py
-```
-
-This preset sets `hyperball_aux_optimizer='gnome'`. A single Gnome optimizer
-uses two parameter groups. Both receive token-mean gradients, share one
-curvature pass and use their first step to initialize the preconditioners.
-The zero-initialized head therefore starts learning on step two.
-
-| Setting | Hidden attention and MLP matrices | Embedding, output head, biases and RMSNorm gains |
-|---|---|---|
-| Update | GNOME-H | Gnome |
-| LR | `hyperball_lr=0.018` | `lr=0.002` |
-| Schedule | Polynomial, power 1.25 over 3,200 steps | Linear cooldown over final 40% |
-| Trust region | `hyperball_trust_region=1.0` | `trust_region=1.0` |
-| Betas | `hyperball_beta1=0.9`, `hyperball_beta2=0.99` | `beta1=0.9`, `beta2=0.99` |
-| Epsilon | 1e-18 | 1e-18 |
-| Basis refresh interval | 1 | 1 |
-| Factor decay | 0.99 | 0.99 |
-| Weight decay | Fixed at zero | 0.01 |
-
-Edit the two sections of `modded_nanogpt_gnome_h_all.py` independently.
-The hidden group also has its own epsilon, basis source, maximum preconditioner
-dimension and decay power. Setting one of those overrides or a trust region,
-beta, factor decay or refresh interval to `None` inherits its unprefixed
-setting. Use a trust region of zero to disable damping solves for that group.
-The embedding stays in FP32 for small updates with BF16 compute. The AdamW
-rates inherited from the comparison config are unused. Training logs report
-`lr` for ordinary Gnome and `hyperball_lr` for GNOME-H.
-
-### GNOME-H with auxiliary AdamW
-
-Use the original comparison config to run with `hyperball_aux_optimizer='adamw'`.
+From the repository root, run the GNOME-H config on one GPU.
 
 ```bash
 uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
@@ -139,7 +102,7 @@ optimizer updates. Gnome retains damping
 and rotated coordinate clipping before Hyperball rescales each matrix update
 and restores the weight norm. Logs record all four rates.
 
-With `hyperball=True`, `hyperball_lr`, `hyperball_lr_steps` and `hyperball_lr_pow`
+With `hyperball=True`, `hyperball_lr`, `hyperball_lr_steps` and `lr_pow`
 control hidden updates. The auxiliary groups use `embed_lr`, `head_lr`,
 `scalar_lr`, `lr_schedule` and `cooldown_frac`. The base `lr` is unused.
 Disabling Hyperball restores the original all-Gnome optimizer path.
