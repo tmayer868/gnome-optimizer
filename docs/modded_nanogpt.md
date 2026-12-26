@@ -132,6 +132,27 @@ on the training device after casting the embedding, as in SOAP-H.
 Hyperball requires nonzero hidden projections because a matrix initialized at
 zero would be constrained to remain zero.
 
+### RTX 3070 memory test
+
+To try the full model on an 8 GiB card, use the smaller microbatch preset.
+
+```bash
+uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
+  --config experiments/configs/transformers/modded_nanogpt_gnome_h_3070.py
+```
+
+Each step processes 512 sequences one at a time. The curvature pass still
+samples five sequences. With `aux_microbatch_size=1`, GNOME sums five
+surrogate gradients scaled by `1/sqrt(5120)` before computing curvature.
+`aux_vocab_chunk_size=4096` limits temporary tensors for the random signs
+and projection. The logits, softmax and projection coefficient still cover
+the full vocabulary. Chunking can change random draws and rounding.
+
+With either option enabled, CUDA training logs include the process's peak
+PyTorch allocations and allocator reservations in GiB. Check both after
+several steps so the optimizer state and update workspace are included.
+CUDA overhead and other applications also use VRAM. An 8 GiB fit is unverified.
+
 ## Local MPS development
 
 Offline check (no optional dependencies or data downloads):

@@ -363,6 +363,62 @@ def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means(monkeypat
     assert all(p.grad is None for p in model.parameters())
 
 
+def test_3070_preset_only_changes_memory_settings():
+    from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
+
+    config = Path(bench.__file__).parents[1] / "configs/transformers/modded_nanogpt_gnome_h_3070.py"
+    args = bench.parse_args(["--config", str(config)])
+    original = bench.parse_args(CONFIG)
+    assert original.aux_microbatch_size is original.aux_vocab_chunk_size is None
+    assert vars(args) == dict(vars(original), microbatch_size=1, aux_microbatch_size=1,
+                              aux_vocab_chunk_size=4096)
+    assert args.aux_batch_size == 5 and args.batch_tokens == 524288
+
+
+@pytest.mark.parametrize("micro,chunk", [(1, 7), (2, None), (None, 7)])
+def test_hutchinson_microbatches_match_single_probe(monkeypatch, micro, chunk):
+    torch.manual_seed(23)
+    args = tiny_args("gnome_hutchinson", "--initialization", "soap_h", "--hyperball")
+    model = GPT(32, 1, 16, 8, initialization="soap_h", head_init_std=0.02)
+    device = torch.device("cpu")
+    batch = torch.randint(32, (5, 4)), torch.randint(32, (5, 4))
+    signs = torch.randint(2, (20, 32)).float().mul_(2).sub_(1)
+
+    def capture(micro, chunk):
+        args.aux_microbatch_size, args.aux_vocab_chunk_size = micro, chunk
+        # Supply the same signs for every token/class regardless of draw order.
+        blocks = iter([block for rows in signs.split((micro or 5) * 4)
+                       for block in rows.split(chunk or 32, dim=1)])
+
+        def draw(t):
+            block = next(blocks)
+            assert block.shape == t.shape
+            return block
+
+        monkeypatch.setattr("gnome.optimizer._rademacher_like", draw)
+        net = deepcopy(model)
+        forwards = []
+        net.register_forward_pre_hook(lambda _, inputs: forwards.append(len(inputs[0])))
+        opts = bench.build_optimizers(net, args, device)
+        gradients = []
+
+        def record(p, g, surrogate, group):
+            assert len(surrogate) == 1
+            gradients.append(surrogate[0])
+
+        monkeypatch.setattr(opts[1], "_param_step", record)
+        bench.train_step(net, opts, batch, args, device, torch.Generator())
+        assert next(blocks, None) is None
+        assert forwards == [2, 2, 1] + [len(part) for part in batch[0].split(micro or 5)]
+        assert len(gradients) == 6 and any(g.abs().max() > 0 for g in gradients)
+        return gradients
+
+    expected = capture(None, None)
+    actual = capture(micro, chunk)
+    for g, ref in zip(actual, expected):
+        torch.testing.assert_close(g, ref, atol=1e-7, rtol=1e-5)
+
+
 def test_gnome_h_config_logs_and_schedule(tmp_path, monkeypatch):
     from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
 
@@ -650,6 +706,9 @@ def test_device_selection(monkeypatch):
     ["--batch-tokens", "13"], ["--seq-len", "0"], ["--synthetic"],
     ["--head-dim", "127"], ["--steps", "0"], ["--val-every", "0"],
     ["--microbatch-size", "0"], ["--download-only", "--download-shards", "0"],
+    ["--optimizer", "gnome_hutchinson", "--aux-microbatch-size", "0"],
+    ["--optimizer", "gnome_hutchinson", "--aux-vocab-chunk-size", "-1"],
+    ["--optimizer", "gnome_fisher", "--aux-vocab-chunk-size", "8"],
     ["--preset", "dev", "--synthetic", "--download-only"], ["--download-shards", "104"],
     ["--beta1", "nan"], ["--lr", "inf"], ["--cooldown-frac", "1.1"],
     ["--head-init-std", "-0.02"], ["--head-init-std", "nan"],

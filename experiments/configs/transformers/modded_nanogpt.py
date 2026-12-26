@@ -43,6 +43,9 @@ CONFIG = {
     'microbatch_size': 16,
     # Gnome samples five curvature sequences, or the full batch if smaller.
     'aux_batch_size': None,
+    # Optional Hutchinson memory limits, in sequences and vocabulary columns.
+    'aux_microbatch_size': None,
+    'aux_vocab_chunk_size': None,
     # Gnome/SOAP/AdamW LR, or Muon hidden-matrix LR
     'lr': 2e-3,
     'weight_decay': None,

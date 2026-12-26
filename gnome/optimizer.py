@@ -100,6 +100,7 @@ cold.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from itertools import chain
 from numbers import Integral
 from typing import Callable, Optional, Sequence, Tuple, Union
@@ -189,6 +190,66 @@ def _rademacher_like(t: torch.Tensor) -> torch.Tensor:
     different, stable MPS kernel.
     """
     return (torch.rand_like(t) < 0.5).to(t.dtype).mul_(2.0).sub_(1.0)
+
+
+@dataclass(frozen=True)
+class HutchinsonBatch:
+    """One CCE-Hutchinson probe split over independent forward/backward passes.
+
+    Each closure returns (2D logits, targets). num_rows counts all logit rows
+    across the closures (tokens for a language model). vocab_chunk_size
+    bounds the temporary sign and projection tensors.
+    """
+
+    closures: Sequence[Callable[[], ClosureReturn]]
+    num_rows: int
+    vocab_chunk_size: Optional[int] = None
+
+    def __post_init__(self):
+        if not self.closures or self.num_rows <= 0:
+            raise ValueError("HutchinsonBatch requires closures and a positive num_rows")
+        if self.vocab_chunk_size is not None and self.vocab_chunk_size <= 0:
+            raise ValueError("vocab_chunk_size must be positive")
+
+    @torch.no_grad()
+    def _probe(self, logits):
+        # Reuse the full softmax buffer as the VJP seed. Both the softmax
+        # and projection coefficient must span the entire vocabulary.
+        v = F.softmax(logits, dim=-1)
+        chunks = v.split(self.vocab_chunk_size or v.size(-1), dim=-1)
+        for block in chunks:
+            block.sqrt_().mul_(_rademacher_like(block))
+        c = v.sum(dim=-1, keepdim=True)
+        for block in chunks:
+            # Squaring the signed square root recovers p without storing it.
+            block.addcmul_(c, block.square(), value=-1)
+        return v.mul_(self.num_rows ** -0.5)
+
+    @torch.enable_grad()
+    def _accumulate(self, closure, params, accumulated):
+        logits, _ = closure()
+        if logits.ndim != 2:
+            raise ValueError("HutchinsonBatch requires logits shaped [rows, classes]")
+        grads = torch.autograd.grad(logits, params, grad_outputs=self._probe(logits),
+                                    allow_unused=True)
+        # Sum before forming any outer products or rotated squares.
+        # This keeps the cross terms of a single full-batch probe.
+        for buf, grad in zip(accumulated, grads):
+            if grad is None:
+                continue
+            if buf:
+                buf[0].add_(grad)
+            else:
+                # A VJP can return a shared or expanded view.
+                buf.append(grad.clone() if len(self.closures) > 1 else grad)
+        return logits.shape[0]
+
+    def _gradients(self, params):
+        accumulated = [[] for _ in params]
+        rows = sum(self._accumulate(closure, params, accumulated) for closure in self.closures)
+        if rows != self.num_rows:
+            raise ValueError(f"Expected {self.num_rows} auxiliary rows, got {rows}")
+        return accumulated
 
 
 def _linalg_work_dtype(t: torch.Tensor) -> torch.dtype:
@@ -1079,7 +1140,7 @@ class Gnome(Optimizer):
             Callable[[], ClosureReturn],
             Sequence[Callable[[], ClosureReturn]],
         ],
-        aux_closure: Optional[Callable[[], ClosureReturn]] = None,
+        aux_closure: Optional[Union[Callable[[], ClosureReturn], HutchinsonBatch]] = None,
         *,
         surrogate_partition_sizes: Optional[Sequence[int]] = None,
     ) -> torch.Tensor:
@@ -1109,7 +1170,8 @@ class Gnome(Optimizer):
                 Required whenever the optimizer has trainable parameters.
                 Relative L2 requires auxiliary targets with finite, nonzero
                 per-sample norms. Other modes ignore the auxiliary targets.
-                Runs once per logical step even when the main batch is accumulated.
+                For CCE-Hutchinson, pass a HutchinsonBatch to compute one
+                surrogate across multiple auxiliary microbatches.
             surrogate_partition_sizes: Optional positive integer sizes of
                 contiguous partitions along the auxiliary output's batch axis.
                 Must sum to ``y_hat_aux.shape[0]``. For a stacked PINN residual,
@@ -1227,11 +1289,12 @@ class Gnome(Optimizer):
                               surrogate_partition_sizes)
         return mean_loss
 
-    def step_from_grads(self, aux_closure: Callable[[], ClosureReturn]) -> None:
+    def step_from_grads(self, aux_closure: Union[Callable[[], ClosureReturn], HutchinsonBatch]) -> None:
         """Use precomputed mean gradients in .grad for a shared backward pass.
 
         Call before any other optimizer steps so the surrogate sees the same
         weights. Only this optimizer's parameters participate in curvature.
+        The auxiliary input follows the same contract as in step().
         """
         params, groups = [], []
         for group in self.param_groups:
@@ -1263,7 +1326,11 @@ class Gnome(Optimizer):
 
         # AUX: independent graph for the curvature surrogate gradients.
         g_aux = [None] * len(params)
-        if params:
+        if params and isinstance(aux_closure, HutchinsonBatch):
+            if self._loss_mode != "cce_hutchinson" or surrogate_partition_sizes is not None:
+                raise ValueError("HutchinsonBatch requires cce_hutchinson without surrogate partitions")
+            g_aux = aux_closure._gradients(params)
+        elif params:
             with torch.enable_grad():
                 aux_result = aux_closure()
             if not (isinstance(aux_result, tuple) and len(aux_result) == 2):

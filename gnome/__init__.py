@@ -7,11 +7,12 @@ from gnome.diagnostics import (
     PrintDiagnostics,
     multi,
 )
-from gnome.optimizer import Gnome
+from gnome.optimizer import Gnome, HutchinsonBatch
 from gnome.rho import format_records, measure_rho
 
 __all__ = [
     "Gnome",
+    "HutchinsonBatch",
     "stack_residuals",
     "PrintDiagnostics",
     "JsonlDiagnostics",

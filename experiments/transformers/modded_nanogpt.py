@@ -31,7 +31,7 @@ from experiments.transformers.fineweb_data import (
     DATASET_REPO, MAX_TRAIN_SHARDS, SyntheticStream, TokenStream, prepare_shards,
 )
 from experiments.transformers.modded_nanogpt_model import GPT, Muon, UPSTREAM_REVISION
-from gnome import Gnome
+from gnome import Gnome, HutchinsonBatch
 
 EXPERIMENT = "modded_nanogpt"
 REFERENCE = dict(vocab_size=50304, n_layer=12, n_embd=768, head_dim=128,
@@ -75,6 +75,13 @@ def parse_args(argv=None):
         p.error("batch-tokens and val-tokens must be divisible by seq-len")
     if args.aux_batch_size > args.batch_tokens // args.seq_len:
         p.error("aux-batch-size cannot exceed the global batch's sequence count")
+    for key in ("aux_microbatch_size", "aux_vocab_chunk_size"):
+        value = getattr(args, key)
+        if value is not None:
+            if value <= 0:
+                p.error(f"{key} must be positive")
+            if args.optimizer != "gnome_hutchinson":
+                p.error(f"{key} requires gnome_hutchinson")
     if args.val_every is not None and args.val_every <= 0:
         p.error("val-every must be positive")
     if not 0 <= args.warmup_steps < args.steps or not 0 <= args.cooldown_frac <= 1:
@@ -276,7 +283,15 @@ def train_step(model, optimizers, batch, args, device, aux_generator):
             return closure
 
         indices = torch.randperm(len(inputs), generator=aux_generator)[:args.aux_batch_size]
-        auxiliary = make_closure(inputs[indices], targets[indices])
+        if args.aux_microbatch_size is None and args.aux_vocab_chunk_size is None:
+            auxiliary = make_closure(inputs[indices], targets[indices])
+        else:
+            auxiliary = HutchinsonBatch(
+                closures=[make_closure(inputs[idx], targets[idx])
+                          for idx in indices.split(args.aux_microbatch_size or len(indices))],
+                num_rows=len(indices) * targets.size(1),
+                vocab_chunk_size=args.aux_vocab_chunk_size,
+            )
         if args.hyperball:
             adamw, hidden = optimizers
             model.zero_grad(set_to_none=True)
@@ -341,7 +356,8 @@ def source_bundle(path):
     sources = [Path(__file__), Path(__file__).with_name("modded_nanogpt_model.py"),
                Path(__file__).with_name("fineweb_data.py"), root / "pyproject.toml",
                root / "experiments/configs/transformers/modded_nanogpt.py",
-               root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py"]
+               root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py",
+               root / "experiments/configs/transformers/modded_nanogpt_gnome_h_3070.py"]
     for folder in ("gnome", "experiments/baselines", "experiments/common",
                    "experiments/transformers/modded_nanogpt_reference"):
         sources += [p for p in (root / folder).rglob("*") if p.suffix == ".py" or p.name == "LICENSE"]
@@ -430,6 +446,10 @@ def run(args):
           f"reference configuration matches: {matches}; extra curvature pass: {extra_pass}", flush=True)
     print(f"  initialization={args.initialization}; head_init_std={args.head_init_std:g}; "
           f"embedding_weights={model.embed.weight.dtype}", flush=True)
+    if args.aux_microbatch_size or args.aux_vocab_chunk_size:
+        print(f"  Hutchinson: {args.aux_batch_size} sequences; "
+              f"aux_microbatch_size={args.aux_microbatch_size or args.aux_batch_size}; "
+              f"aux_vocab_chunk_size={args.aux_vocab_chunk_size or args.vocab_size}", flush=True)
     if args.trust_region_decay_steps:
         print(f"  Log-cosine trust region: {args.trust_region_max:g} -> {args.trust_region_min:g} "
               f"over {args.trust_region_decay_steps} steps", flush=True)
@@ -475,6 +495,9 @@ def run(args):
             elapsed = time.perf_counter() - started
             training_seconds += elapsed
             completed_steps = step + 1
+            if device.type == "cuda" and (args.aux_microbatch_size or args.aux_vocab_chunk_size):
+                step_metrics["peak_allocated_gib"] = torch.cuda.max_memory_allocated(device) / 2**30
+                step_metrics["peak_reserved_gib"] = torch.cuda.max_memory_reserved(device) / 2**30
             log.log_train(completed_steps, loss=loss, **step_metrics,
                           tokens_seen=completed_steps * args.batch_tokens, step_seconds=elapsed,
                           training_seconds=training_seconds, tokens_per_second=args.batch_tokens / elapsed,
