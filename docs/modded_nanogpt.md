@@ -98,11 +98,25 @@ match its GGN normalization. Gnome uses betas (0.9, 0.99), factor decay 0.9,
 epsilon 1e-8 and a basis refresh every step. With `use_soap_basis=False`,
 the Hutchinson surrogate gradient supplies both the Kronecker factors and
 the diagonal curvature estimate. This pass uses five sequences before either
-optimizer updates. The GNOME-H preset sets `coordinate_clip=False` so the
-full damped Newton direction reaches Hyperball. The trust region stays fixed
-at 1.0. Set `coordinate_clip=True` to restore the previous ±1 clamp in the
-rotated basis. Hyperball still rescales the update and restores each weight
-norm in both runs. Logs record the clipping setting and all four rates.
+optimizer updates. The GNOME-H preset enables `coordinate_clip=True` to
+clamp the damped direction to ±1 in the rotated basis before Hyperball
+rescales the update and restores each weight norm.
+
+### Trust-region schedule
+
+The GNOME-H config uses `trust_region_max=100.0`, `trust_region_min=1.0`
+and `trust_region_decay_steps=500`. At zero-based step `k`, set
+`t = min(k / 500, 1)` and `alpha = (1 + cos(pi * t)) / 2`. The radius is
+`min_radius * (max_radius / min_radius) ** alpha`. It is 100 at initialization,
+10 at step index 250 and 1 from index 500 onward. Training logs count completed
+steps starting at 1, so these correspond to rows 1, 251 and 501. Each training
+row records the applied `trust_region` and all four learning rates.
+
+The schedule changes only Gnome's damping constraint. The AdamW groups and
+learning-rate schedules are independent. To repeat a fixed-radius run, set
+`trust_region_decay_steps=0` and set `trust_region` to the desired radius.
+With scheduling off, `trust_region=0` skips the solve. Coordinate clipping
+remains independently configurable.
 
 With `hyperball=True`, `hyperball_lr`, `hyperball_lr_steps` and `lr_pow`
 control hidden updates. The auxiliary groups use `embed_lr`, `head_lr`,

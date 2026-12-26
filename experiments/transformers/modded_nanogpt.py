@@ -92,6 +92,14 @@ def parse_args(argv=None):
             p.error(f"{name} must be finite and nonnegative")
     if args.eps == 0:
         p.error("eps must be positive")
+    if args.trust_region_decay_steps < 0:
+        p.error("trust_region_decay_steps must be nonnegative")
+    if args.trust_region_decay_steps:
+        if not args.optimizer.startswith("gnome"):
+            p.error("trust region scheduling requires a Gnome optimizer")
+        if (args.trust_region_min is None or args.trust_region_max is None
+                or not 0 < args.trust_region_min <= args.trust_region_max):
+            p.error("log-cosine decay requires 0 < trust_region_min <= trust_region_max")
     if not math.isfinite(args.hyperball_lr) or args.hyperball_lr <= 0:
         p.error("hyperball_lr must be finite and positive")
     if args.hyperball:
@@ -161,6 +169,20 @@ def schedule_multiplier(step, steps, cooldown_frac, warmup_steps=0, *,
     return min(1.0, (1 - step / steps) / cooldown_frac)
 
 
+def trust_region_at_step(args, step):
+    """Gnome RMS radius at zero-based step, independent of the LR schedules."""
+    duration = args.trust_region_decay_steps
+    if not duration:
+        return args.trust_region
+    if step >= duration or args.trust_region_min == args.trust_region_max:
+        return args.trust_region_min
+    if step == 0:
+        return args.trust_region_max
+    alpha = 0.5 * (1 + math.cos(math.pi * step / duration))
+    return math.exp(alpha * math.log(args.trust_region_max)
+                    + (1 - alpha) * math.log(args.trust_region_min))
+
+
 def auxiliary_adamw(model, args, device):
     # #27 has separate AdamW hyperparameters from the hidden optimizer.
     betas, eps = ((0.8, 0.95), 1e-10) if args.hyperball else ((args.beta1, args.beta2), args.eps)
@@ -185,7 +207,7 @@ def build_optimizers(model, args, device):
             shampoo_beta=args.shampoo_beta, precondition_frequency=args.precondition_frequency,
             max_precond_dim=args.max_precond_dim,
             norm_free=False,
-            trust_radius=args.trust_region or None, max_grad_norm=args.max_grad_norm or None,
+            trust_radius=trust_region_at_step(args, 0) or None, max_grad_norm=args.max_grad_norm or None,
         )
         optimizers = [auxiliary_adamw(model, args, device), gnome] if args.hyperball else [gnome]
     elif args.optimizer == "soap":
@@ -408,9 +430,12 @@ def run(args):
           f"reference configuration matches: {matches}; extra curvature pass: {extra_pass}", flush=True)
     print(f"  initialization={args.initialization}; head_init_std={args.head_init_std:g}; "
           f"embedding_weights={model.embed.weight.dtype}", flush=True)
+    if args.trust_region_decay_steps:
+        print(f"  Log-cosine trust region: {args.trust_region_max:g} -> {args.trust_region_min:g} "
+              f"over {args.trust_region_decay_steps} steps", flush=True)
     if args.hyperball:
         print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0, "
-              f"coordinate_clip={args.coordinate_clip}, trust_region={args.trust_region:g}", flush=True)
+              f"coordinate_clip={args.coordinate_clip}, trust_region={trust_region_at_step(args, 0):g}", flush=True)
         print(f"  AdamW: embed_lr={args.embed_lr:g} head_lr={args.head_lr:g} "
               f"scalar_lr={args.scalar_lr:g} cooldown_frac={args.cooldown_frac:g}", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,
@@ -435,7 +460,14 @@ def run(args):
                     raise SystemExit(DIVERGED_EXIT)
             if step == args.steps:
                 break
-            rates = set_learning_rates(optimizers, args, step)
+            step_metrics = set_learning_rates(optimizers, args, step)
+            if args.optimizer.startswith("gnome"):
+                radius = trust_region_at_step(args, step)
+                for opt in optimizers:
+                    if isinstance(opt, Gnome):
+                        for group in opt.param_groups:
+                            group["trust_radius"] = radius or None
+                step_metrics["trust_region"] = radius
             synchronize(device)
             started = time.perf_counter()
             loss = train_step(forward_model, optimizers, train.next_batch(), args, device, auxiliary_rng)
@@ -443,7 +475,7 @@ def run(args):
             elapsed = time.perf_counter() - started
             training_seconds += elapsed
             completed_steps = step + 1
-            log.log_train(completed_steps, loss=loss, **rates,
+            log.log_train(completed_steps, loss=loss, **step_metrics,
                           tokens_seen=completed_steps * args.batch_tokens, step_seconds=elapsed,
                           training_seconds=training_seconds, tokens_per_second=args.batch_tokens / elapsed,
                           auxiliary_tokens_seen=completed_steps * args.aux_batch_size * args.seq_len if extra_pass else 0)
@@ -452,10 +484,10 @@ def run(args):
                            training_seconds=training_seconds)
                 raise SystemExit(DIVERGED_EXIT)
             if not args.quiet and (completed_steps % args.log_every == 0 or completed_steps == args.steps):
-                lr_text = " ".join(f"{key}={value:.3e}" for key, value in rates.items()
-                                   if key != "lr" or not args.hyperball)
+                settings = " ".join(f"{key}={value:.3e}" for key, value in step_metrics.items()
+                                    if key != "lr" or not args.hyperball)
                 print(f"  step {completed_steps}/{args.steps} loss={loss:.5f} "
-                      f"{lr_text} {elapsed:.2f}s", flush=True)
+                      f"{settings} {elapsed:.2f}s", flush=True)
         checkpoint = None
         if args.save_checkpoint:
             checkpoint = str(output / f"{run_id}.pt")

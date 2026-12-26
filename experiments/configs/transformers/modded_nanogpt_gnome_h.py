@@ -17,8 +17,11 @@ CONFIG = {
     # Hidden matrices. The published schedule runs longer than training.
     'optimizer': 'gnome_hutchinson',
     'hyperball': True,
-    # Keep the damped Newton direction intact before Hyperball normalization.
-    'coordinate_clip': False,
+    # Log-cosine trust radius. Set decay steps to 0 to use the fixed trust_region.
+    'trust_region_max': 100.0,
+    'trust_region_min': 1.0,
+    'trust_region_decay_steps': 500,
+    'coordinate_clip': True,
     'hyperball_lr': 0.018,
     'hyperball_lr_steps': 3200,
     'lr_pow': 1.25,

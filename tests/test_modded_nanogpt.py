@@ -60,6 +60,40 @@ def test_defaults_and_schedule_match_reference():
         assert bench.schedule_multiplier(step, 3250, 0.7) == pytest.approx(expected)
 
 
+def test_log_cosine_radius_matches_gnome_h_preset():
+    from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
+
+    args = bench.parse_args(CONFIG)
+    radii = [bench.trust_region_at_step(args, k) for k in range(args.steps)]
+    assert radii[0] == 100.0
+    assert radii[125] == pytest.approx(100 ** ((1 + math.sqrt(0.5)) / 2))
+    assert radii[250] == pytest.approx(10.0)
+    assert all(a > b for a, b in zip(radii[:500], radii[1:501]))
+    assert all(radius == 1.0 for radius in radii[500:])
+
+
+@pytest.mark.parametrize("fixed", [0, 1, 100])
+def test_fixed_radius_and_disabled_solve(fixed):
+    from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
+
+    args = bench.parse_args(dict(CONFIG, trust_region_decay_steps=0, trust_region=fixed))
+    assert bench.trust_region_at_step(args, 250) == fixed
+    _, gnome = bench.build_optimizers(GPT(32, 1, 16, 8, initialization="soap_h"),
+                                      args, torch.device("cpu"))
+    assert gnome.param_groups[0]["trust_radius"] == (fixed or None)
+
+
+@pytest.mark.parametrize("override", [
+    {"trust_region_decay_steps": -1}, {"trust_region_min": None}, {"trust_region_max": None},
+    {"trust_region_min": 0}, {"trust_region_max": 0.5}, {"optimizer": "adamw", "hyperball": False},
+])
+def test_invalid_trust_region_schedule(override):
+    from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
+
+    with pytest.raises(SystemExit):
+        bench.parse_args({**CONFIG, **override})
+
+
 def test_polynomial_schedule_stays_real_through_last_step():
     def multiplier(step, steps=7):
         return bench.schedule_multiplier(step, steps, 0, 2 if steps > 1 else 0,
@@ -278,7 +312,7 @@ def test_gnome_h_matches_soaph_run1_schedule_and_groups():
         assert group["betas"] == (0.8, 0.95)
         assert group["eps"] == 1e-10 and group["weight_decay"] == 0
     hidden, = gnome.param_groups
-    assert hidden["coordinate_clip"] is False and hidden["trust_radius"] == 1.0
+    assert hidden["coordinate_clip"] is True and hidden["trust_radius"] == 100.0
     assert hidden["precondition_frequency"] == 1
     assert hidden["shampoo_beta"] == 0.9 and hidden["betas"] == (0.9, 0.99)
     assert hidden["use_soap_basis"] is False
@@ -329,10 +363,19 @@ def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means(monkeypat
     assert all(p.grad is None for p in model.parameters())
 
 
-def test_gnome_h_config_logs_and_schedule(tmp_path):
+def test_gnome_h_config_logs_and_schedule(tmp_path, monkeypatch):
     from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
 
+    applied_radii = []
+    original_step = bench.Gnome.step_from_grads
+
+    def observe_radius(self, closure):
+        applied_radii.append(self.param_groups[0]["trust_radius"])
+        return original_step(self, closure)
+
+    monkeypatch.setattr(bench.Gnome, "step_from_grads", observe_radius)
     args = bench.parse_args(dict(CONFIG, device="cpu", dtype="float32", compile=False,
+                                 trust_region_decay_steps=2,
                                  preset="dev", synthetic=True, steps=4, n_layer=1, n_embd=16,
                                  head_dim=8, runs_dir=tmp_path, save_checkpoint=True))
     records = [json.loads(line) for line in bench.run(args).read_text().splitlines()]
@@ -340,15 +383,19 @@ def test_gnome_h_config_logs_and_schedule(tmp_path):
     assert hp["hyperball"] and hp["initialization"] == "soap_h"
     assert hp["residual_init_std"] is None and not hp["reference_initialization_matches"]
     assert hp["aux_optimizer"] == "adamw" and hp["aux_gradient_reduction"] == "sum"
-    assert hp["coordinate_clip"] is False
+    assert hp["coordinate_clip"] is True
     assert [r["step"] for r in records if r["type"] == "val"] == [0, 4]
     train = [r["metrics"] for r in records if r["type"] == "train"]
+    assert applied_radii == pytest.approx([100, 10, 1, 1])
+    assert [row["trust_region"] for row in train] == applied_radii
     assert train[0]["hyperball_lr"] == args.hyperball_lr
     assert train[-1]["hyperball_lr"] == pytest.approx(0.018 * (1 - 3/3200)**1.25)
     assert train[-1]["embed_lr"] == pytest.approx(0.3 * 0.25 / 0.4)
     checkpoint = torch.load(records[-1]["checkpoint"], weights_only=True)
     adamw, gnome = checkpoint["optimizers"]
     hidden, = gnome["param_groups"]
+    assert hidden["trust_radius"] == 1
+    assert all("trust_radius" not in group for group in adamw["param_groups"])
     assert hidden["hyperball"] and len(adamw["param_groups"]) == 3
     assert hidden["lr"] == train[-1]["hyperball_lr"]
 
