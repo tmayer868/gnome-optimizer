@@ -18,11 +18,22 @@ CONFIG = {
     'compile': False,
     # 'soap_h' uses nonzero hidden projections and can be tested without Hyperball.
     'initialization': 'reference',
-    # Hyperball on hidden matrices, Track 3 #27 AdamW on all other parameters.
-    # Requires 'soap_h' initialization. Hidden LR decays with lr_pow.
+    # Hyperball on hidden matrices requires 'soap_h' initialization.
+    # Other parameters use 'adamw' (Track 3 #27) or 'gnome' (ordinary settings below).
     'hyperball': False,
+    'hyperball_aux_optimizer': 'adamw',
     'hyperball_lr': 0.018,
     'hyperball_lr_steps': 3200,
+    # None inherits the corresponding unprefixed value.
+    'hyperball_lr_pow': None,
+    'hyperball_trust_region': None,
+    'hyperball_beta1': None,
+    'hyperball_beta2': None,
+    'hyperball_eps': None,
+    'hyperball_shampoo_beta': None,
+    'hyperball_precondition_frequency': None,
+    'hyperball_max_precond_dim': None,
+    'hyperball_use_soap_basis': None,
     # Output weight initialization std (default: reference zero init); overrides only the output
     # head
     'head_init_std': 0.0,
