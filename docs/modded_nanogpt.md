@@ -153,6 +153,58 @@ PyTorch allocations and allocator reservations in GiB. Check both after
 several steps so the optimizer state and update workspace are included.
 CUDA overhead and other applications also use VRAM. An 8 GiB fit is unverified.
 
+## Compare SOAP-H and GNOME-H on the 49M model
+
+On the 8 GB RTX 3070, run one preset at a time from the repository root.
+Both CUDA presets use BF16 and compile the model.
+
+```bash
+uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
+  --config experiments/configs/transformers/modded_nanogpt_soap_h_local_cuda.py
+
+uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
+  --config experiments/configs/transformers/modded_nanogpt_gnome_h_local_cuda.py
+```
+
+On Apple Silicon, use these FP32 presets for eager execution on MPS.
+
+```bash
+uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
+  --config experiments/configs/transformers/modded_nanogpt_soap_h_local.py
+
+uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \
+  --config experiments/configs/transformers/modded_nanogpt_gnome_h_local.py
+```
+
+All four configs share the model and FineWeb data settings in
+`modded_nanogpt_gnome_h_local.py`. Each run writes its own rolling checkpoint.
+The separate `modded_nanogpt_gnome_h_3070.py` preset still uses the full 162M model.
+
+| Setting | Both local runs |
+|---|---|
+| Model | 49,326,720 parameters, 6 blocks, width 384, 3 heads of width 128 |
+| Vocabulary and context | 50,304 classes, 128 tokens |
+| Training batch | 32,768 tokens in 32 microbatches of eight sequences (256 sequences per step) |
+| Validation | Fixed first 655,360 tokens, 20 times the training batch |
+| Budget | 3,125 steps, 102,400,000 training tokens |
+| Shared settings | Seed 1, SOAP-H initialization, AdamW groups and LR schedules from #27 |
+
+The [published SOAP-H implementation](https://github.com/KellerJordan/modded-nanogpt/blob/master/records/track_3_optimization/results/20260518_soaph/SOAPH_run1.txt#L145-L362)
+uses summed gradients for all parameters. `optimizer='soap_h'` applies SOAP-H
+to the six hidden matrices per block, starting on the first backward pass.
+It keeps momentum in parameter coordinates with `beta1=0.95` and uses
+`beta2=shampoo_beta=0.90` for both the rotated squares and the two matrix
+factors. A QR iteration refreshes each basis after computing the direction,
+every step by default. MPS runs the eigendecompositions and QR on CPU.
+Ordinary `optimizer='soap'` is a separate baseline.
+
+GNOME-H uses token-mean hidden gradients and five extra curvature sequences
+per step. The small GNOME-H presets set `coordinate_clip_limit=0.15`, bounding
+the damped coordinates at ±0.15. The full-size default remains ±1. SOAP-H does
+not clip coordinates. Compare validation losses at equal training steps and check elapsed
+training time separately. These smaller runs have a different token budget
+and context from the published benchmark.
+
 ## Local MPS development
 
 Offline check (no optional dependencies or data downloads):
@@ -314,7 +366,7 @@ eligibility or a verification of data provenance.
 
 ### Branch from a validation checkpoint
 
-Both GNOME-H presets enable `save_checkpoint=True`. Each successful validation
+The GNOME-H and local SOAP-H presets enable `save_checkpoint=True`. Each successful validation
 replaces `runs/modded_nanogpt/<run_id>.pt` with the latest state, even if loss
 increases. The console and JSONL validation records give its path.
 The file contains the model, all optimizer

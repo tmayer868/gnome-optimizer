@@ -8,7 +8,7 @@ CONFIG = {
     'use_soap_basis': True,
     # Choices: 'benchmark', 'dev'.
     'preset': 'benchmark',
-    # Choices: 'muon', 'gnome_hutchinson', 'gnome_fisher', 'soap', 'adamw'.
+    # Choices: 'muon', 'gnome_hutchinson', 'gnome_fisher', 'soap', 'soap_h', 'adamw'.
     'optimizer': 'gnome_hutchinson',
     # Choices: 'auto', 'cuda', 'mps', 'cpu'.
     'device': 'auto',
@@ -61,8 +61,9 @@ CONFIG = {
     'trust_region_max': None,
     'trust_region_min': None,
     'trust_region_decay_steps': 0,
-    # Gnome only: clamp each damped coordinate to [-1, 1] before rotating back.
+    # Gnome only: clamp each damped coordinate before rotating back.
     'coordinate_clip': True,
+    'coordinate_clip_limit': 1.0,
     # 0 disables clipping (reference default)
     'max_grad_norm': 0,
     'muon_momentum': 0.95,

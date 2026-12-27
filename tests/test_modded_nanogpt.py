@@ -274,14 +274,14 @@ def test_soap_h_initialization_matches_scaled_pytorch_defaults():
         torch.testing.assert_close(actual, ref, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("optimizer", ["gnome_hutchinson", "gnome_fisher"])
-def test_gnome_h_updates_hidden_weights_preserving_each_norm(optimizer):
+@pytest.mark.parametrize("optimizer", ["gnome_hutchinson", "gnome_fisher", "soap_h"])
+def test_hyperball_updates_hidden_weights_preserving_each_norm(optimizer):
     torch.manual_seed(42)
     args = tiny_args(optimizer, "--initialization", "soap_h", "--hyperball")
     model = GPT(32, 1, 16, 8, initialization=args.initialization)
     opts = bench.build_optimizers(model, args, torch.device("cpu"))
-    adamw, gnome = opts
-    hidden, = gnome.param_groups
+    adamw, matrix_opt = opts
+    hidden, = matrix_opt.param_groups
     assert hidden["hyperball"] and hidden["weight_decay"] == 0
     assert hidden["lr"] == args.hyperball_lr
     assert isinstance(adamw, torch.optim.AdamW)
@@ -299,6 +299,81 @@ def test_gnome_h_updates_hidden_weights_preserving_each_norm(optimizer):
     assert torch.count_nonzero(model.proj.weight) > 0
 
 
+@pytest.mark.parametrize("frequency", [1, 2])
+def test_soap_h_moments_and_qr_timing(frequency):
+    # Distinct diagonal singular values give a known first basis up to signs.
+    p = nn.Parameter(torch.tensor([[1., 2., 3.], [2., 1., -1.]]))
+    opt = bench.SOAPH([p], q_freq=frequency)
+    initial = p.detach().clone()
+    g = torch.tensor([[3., 0., 0.], [0., 2., 0.]])
+    p.grad = g
+    opt.step()
+    state = opt.state[p]
+    assert state["step"] == 1 and not torch.equal(p, initial)
+    torch.testing.assert_close(state["square_buffer"], 0.1 * g.square())
+    torch.testing.assert_close(state["momentum_buffer"], 0.05 * g)
+    for step in (2, 3):
+        g = torch.tensor([[1., -step, 3.], [2., step, -1.]])
+        p.grad = g
+        ql, qr = state["Q_left"].clone(), state["Q_right"].clone()
+        m = 0.95 * state["momentum_buffer"] + 0.05 * g
+        v = 0.9 * state["square_buffer"] + 0.1 * (ql.T @ g @ qr).square()
+        left = 0.9 * state["left_buffer"] + 0.1 * (g @ g.T)
+        right = 0.9 * state["right_buffer"] + 0.1 * (g.T @ g)
+        update = ql @ ((ql.T @ m @ qr) / (v.sqrt() + 1e-8)) @ qr.T
+        proposal = p.detach() - 0.018 * initial.norm() * update / update.norm()
+        opt.step()
+        torch.testing.assert_close(p, proposal * (initial.norm() / proposal.norm()))
+        torch.testing.assert_close(state["square_buffer"], v)
+        torch.testing.assert_close(state["momentum_buffer"], m)
+        for side, factor, q in (("left", left, ql), ("right", right, qr)):
+            torch.testing.assert_close(state[f"{side}_buffer"], factor)
+            expected = torch.linalg.qr(factor @ q).Q if step % frequency == 0 else q
+            torch.testing.assert_close(state[f"Q_{side}"], expected)
+
+
+def test_local_hyperball_configs_and_soap_h_gradient_scale():
+    folder = Path(bench.__file__).parents[1] / "configs/transformers"
+    soap, gnome = [bench.parse_args(["--config", str(folder / f"modded_nanogpt_{name}_local.py")])
+                   for name in ("soap_h", "gnome_h")]
+    assert (soap.n_layer, soap.n_embd, soap.head_dim, soap.seq_len) == (6, 384, 128, 128)
+    assert soap.batch_tokens == 256 * soap.seq_len and soap.microbatch_size == 8
+    assert soap.val_tokens == 20 * soap.batch_tokens
+    assert gnome.aux_batch_size == 5 and soap.steps == 3125
+    assert soap.device == "mps" and soap.dtype == "float32" and not soap.compile
+    for name, local in (("soap_h", soap), ("gnome_h", gnome)):
+        cuda = bench.parse_args(["--config", str(folder / f"modded_nanogpt_{name}_local_cuda.py")])
+        assert vars(cuda) == dict(vars(local), device="cuda", dtype="bfloat16", compile=True)
+    assert soap.optimizer == "soap_h" and gnome.optimizer == "gnome_hutchinson"
+    assert gnome.coordinate_clip and gnome.coordinate_clip_limit == 0.15
+    assert not soap.coordinate_clip
+    differences = {k for k in vars(soap) if getattr(soap, k) != getattr(gnome, k)}
+    assert differences <= {"optimizer", "beta1", "beta2", "shampoo_beta", "trust_region",
+                           "trust_region_max", "trust_region_min", "trust_region_decay_steps",
+                           "coordinate_clip", "coordinate_clip_limit"}
+    torch.manual_seed(7)
+    net = GPT(32, 1, 16, 8, initialization="soap_h", head_init_std=0.02)
+    ref = deepcopy(net)
+    device = torch.device("cpu")
+    opts = bench.build_optimizers(net, soap, device)
+    adam, hidden = opts
+    group, = hidden.param_groups
+    assert isinstance(hidden, bench.SOAPH)
+    assert (group["momentum"], group["ema_beta"], group["q_freq"]) == (0.95, 0.90, 1)
+    assert (group["eps"], group["hyperball_eps"]) == (1e-8, 1e-10)
+    gnome_opts = bench.build_optimizers(ref, gnome, device)
+    assert gnome_opts[1].param_groups[0]["coordinate_clip_limit"] == 0.15
+    assert bench.set_learning_rates(opts, soap, 3000) == bench.set_learning_rates(gnome_opts, gnome, 3000)
+    x, y = torch.randint(32, (9, 4)), torch.randint(32, (9, 4))
+    bench._summed_token_loss(ref, (x, y), soap.microbatch_size, device, backward=True)
+    bench.train_step(net, opts, (x, y), soap, device, None)
+    for p, q in zip(net.parameters(), ref.parameters()):
+        if p in hidden.state:
+            torch.testing.assert_close(hidden.state[p]["momentum_buffer"], 0.05 * q.grad)
+        else:
+            torch.testing.assert_close(adam.state[p]["exp_avg"], 0.2 * q.grad)
+
+
 def test_gnome_h_matches_soaph_run1_schedule_and_groups():
     config = Path(bench.__file__).parents[1] / "configs/transformers/modded_nanogpt_gnome_h.py"
     args = bench.parse_args(["--config", str(config)])
@@ -314,6 +389,7 @@ def test_gnome_h_matches_soaph_run1_schedule_and_groups():
         assert group["eps"] == 1e-10 and group["weight_decay"] == 0
     hidden, = gnome.param_groups
     assert hidden["coordinate_clip"] is True and hidden["trust_radius"] == 100.0
+    assert hidden["coordinate_clip_limit"] == 1.0
     assert hidden["precondition_frequency"] == 1
     assert hidden["shampoo_beta"] == 0.99 and hidden["betas"] == (0.9, 0.99)
     assert hidden["use_soap_basis"] is False
@@ -618,14 +694,19 @@ def _run_records(args):
     return [json.loads(line) for line in bench.run(args).read_text().splitlines()]
 
 
-@pytest.mark.parametrize("real_data", [False, True])
-def test_gnome_h_validation_resume_reproduces_uninterrupted_run(tmp_path, real_data, monkeypatch):
-    from experiments.configs.transformers.modded_nanogpt_gnome_h_3070 import CONFIG
+@pytest.mark.parametrize("preset,real_data", [("gnome_h_3070", False), ("gnome_h_3070", True),
+                                             ("soap_h_local", True)])
+def test_hyperball_validation_resume_reproduces_uninterrupted_run(tmp_path, preset, real_data, monkeypatch):
+    from experiments.common.config import load_config_dict
+    folder = Path(bench.__file__).parents[1] / "configs/transformers"
+    config = load_config_dict(folder / f"modded_nanogpt_{preset}.py")
+    if config["optimizer"] == "gnome_hutchinson":
+        config.update(trust_region_decay_steps=5, aux_vocab_chunk_size=7)
 
-    args = bench.parse_args(dict(CONFIG, device="cpu", dtype="float32", compile=False,
+    args = bench.parse_args(dict(config, device="cpu", dtype="float32", compile=False,
                                  preset="dev", steps=6, val_every=2, n_layer=1, n_embd=16,
                                  head_dim=8, seq_len=4, vocab_size=32, batch_tokens=20,
-                                 val_tokens=20, trust_region_decay_steps=5, aux_vocab_chunk_size=7,
+                                 val_tokens=20,
                                  runs_dir=tmp_path, data_dir=tmp_path, synthetic=not real_data))
     if real_data:
         write_shard(tmp_path / "fineweb_val_000000.bin", np.arange(22) % 32)
@@ -643,6 +724,10 @@ def test_gnome_h_validation_resume_reproduces_uninterrupted_run(tmp_path, real_d
 
     monkeypatch.setattr(bench, "save_checkpoint", copy_at_step_two)
     records = _run_records(args)
+    if args.optimizer == "soap_h":
+        hp = records[0]["hyperparameters"]
+        assert not hp["extra_curvature_pass"] and hp["gradient_reduction"] == "sum"
+        assert all(r["metrics"]["auxiliary_tokens_seen"] == 0 for r in records if r["type"] == "train")
     vals = [r for r in records if r["type"] == "val"]
     assert [r["step"] for r in vals] == [0, 2, 4, 6]
     paths = [Path(r["metrics"]["checkpoint"]) for r in vals]

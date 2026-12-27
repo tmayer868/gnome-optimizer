@@ -25,7 +25,7 @@ import zipfile
 import torch
 import torch.nn.functional as F
 
-from experiments.baselines import SOAP
+from experiments.baselines import SOAP, SOAPH
 from experiments.common import DIVERGED_EXIT, RunLogger, diverged, pick_device
 from experiments.transformers.fineweb_data import (
     DATASET_REPO, MAX_TRAIN_SHARDS, SyntheticStream, TokenStream, prepare_shards,
@@ -100,6 +100,8 @@ def parse_args(argv=None):
             p.error(f"{name} must be finite and nonnegative")
     if args.eps == 0:
         p.error("eps must be positive")
+    if args.coordinate_clip_limit <= 0:
+        p.error("coordinate_clip_limit must be positive")
     if args.trust_region_decay_steps < 0:
         p.error("trust_region_decay_steps must be nonnegative")
     if args.trust_region_decay_steps:
@@ -110,13 +112,18 @@ def parse_args(argv=None):
             p.error("log-cosine decay requires 0 < trust_region_min <= trust_region_max")
     if not math.isfinite(args.hyperball_lr) or args.hyperball_lr <= 0:
         p.error("hyperball_lr must be finite and positive")
+    if args.optimizer == "soap_h":
+        if not args.hyperball:
+            p.error("soap_h requires hyperball=True")
+        if args.shampoo_beta != args.beta2:
+            p.error("soap_h shares one decay for matrix and diagonal moments, set shampoo_beta=beta2")
     if args.hyperball:
-        if not args.optimizer.startswith("gnome"):
-            p.error("hyperball requires a Gnome optimizer")
+        if not args.optimizer.startswith("gnome") and args.optimizer != "soap_h":
+            p.error("hyperball requires Gnome or soap_h")
         if args.initialization != "soap_h":
             p.error("hyperball requires initialization='soap_h' to avoid frozen zero projections")
         if args.hyperball_lr_steps < args.steps or not math.isfinite(args.lr_pow) or args.lr_pow <= 0:
-            p.error("GNOME-H requires hyperball_lr_steps >= steps and a positive finite lr_pow")
+            p.error("Hyperball requires hyperball_lr_steps >= steps and a positive finite lr_pow")
         args.lr = args.hyperball_lr
         args.weight_decay = 0.0
     if args.download_shards is not None and not 0 <= args.download_shards <= MAX_TRAIN_SHARDS:
@@ -209,7 +216,7 @@ def build_optimizers(model, args, device):
                       if args.hyperball else model.parameters())
         gnome = Gnome(
             parameters, **common, hyperball=args.hyperball,
-            coordinate_clip=args.coordinate_clip,
+            coordinate_clip=args.coordinate_clip, coordinate_clip_limit=args.coordinate_clip_limit,
             use_soap_basis=args.use_soap_basis,
             loss="cce_hutchinson" if args.optimizer == "gnome_hutchinson" else "cce",
             shampoo_beta=args.shampoo_beta, precondition_frequency=args.precondition_frequency,
@@ -218,6 +225,12 @@ def build_optimizers(model, args, device):
             trust_radius=trust_region_at_step(args, 0) or None, max_grad_norm=args.max_grad_norm or None,
         )
         optimizers = [auxiliary_adamw(model, args, device), gnome] if args.hyperball else [gnome]
+    elif args.optimizer == "soap_h":
+        # All four hidden matrix families use identical per-matrix settings in #27.
+        hidden = SOAPH([p for p in model.blocks.parameters() if p.ndim == 2],
+                       lr=args.hyperball_lr, momentum=args.beta1, ema_beta=args.beta2,
+                       q_freq=args.precondition_frequency, eps=args.eps)
+        optimizers = [auxiliary_adamw(model, args, device), hidden]
     elif args.optimizer == "soap":
         optimizers = [SOAP(model.parameters(), **common, shampoo_beta=args.shampoo_beta,
                            precondition_frequency=args.precondition_frequency,
@@ -293,11 +306,21 @@ def train_step(model, optimizers, batch, args, device, aux_generator):
                 num_rows=len(indices) * targets.size(1),
                 vocab_chunk_size=args.aux_vocab_chunk_size,
             )
-        if args.hyperball:
-            adamw, hidden = optimizers
-            model.zero_grad(set_to_none=True)
-            loss_value = _summed_token_loss(model, batch, args.microbatch_size, device, backward=True)
-            if not diverged(loss_value):
+        if not args.hyperball:
+            closures = [make_closure(inputs[i:i + args.microbatch_size], targets[i:i + args.microbatch_size])
+                        for i in range(0, len(inputs), args.microbatch_size)]
+            # Gnome weights each closure by its token count, including partial microbatches.
+            return float(optimizers[0].step(closures, auxiliary).item())
+
+    if args.hyperball:
+        adamw, hidden = optimizers
+        model.zero_grad(set_to_none=True)
+        loss_value = _summed_token_loss(model, batch, args.microbatch_size, device, backward=True)
+        if not diverged(loss_value):
+            if args.optimizer == "soap_h":
+                adamw.step()
+                hidden.step()
+            else:
                 # AdamW consumes the summed gradients unchanged. Only Gnome
                 # needs a token mean to match its normalized GGN estimate.
                 for group in hidden.param_groups:
@@ -305,12 +328,8 @@ def train_step(model, optimizers, batch, args, device, aux_generator):
                         p.grad.div_(targets.numel())
                 hidden.step_from_grads(auxiliary)
                 adamw.step()
-            model.zero_grad(set_to_none=True)
-            return loss_value
-        closures = [make_closure(inputs[i:i + args.microbatch_size], targets[i:i + args.microbatch_size])
-                    for i in range(0, len(inputs), args.microbatch_size)]
-        # Gnome weights each closure by its token count, including partial microbatches.
-        return float(optimizers[0].step(closures, auxiliary).item())
+        model.zero_grad(set_to_none=True)
+        return loss_value
 
     model.zero_grad(set_to_none=True)
     loss_sum = torch.zeros((), device=device)
@@ -359,6 +378,10 @@ def source_bundle(path):
                Path(__file__).with_name("fineweb_data.py"), root / "pyproject.toml",
                root / "experiments/configs/transformers/modded_nanogpt.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py",
+               root / "experiments/configs/transformers/modded_nanogpt_gnome_h_local.py",
+               root / "experiments/configs/transformers/modded_nanogpt_soap_h_local.py",
+               root / "experiments/configs/transformers/modded_nanogpt_gnome_h_local_cuda.py",
+               root / "experiments/configs/transformers/modded_nanogpt_soap_h_local_cuda.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h_3070.py"]
     for folder in ("gnome", "experiments/baselines", "experiments/common",
                    "experiments/transformers/modded_nanogpt_reference"):
@@ -430,7 +453,7 @@ def run(args):
         n_params=sum(p.numel() for p in model.parameters()), dataset=DATASET_REPO if not args.synthetic else "synthetic",
         reference_configuration_matches=matches, extra_curvature_pass=extra_pass,
         forward_backward_token_ratio=1 + (args.aux_batch_size * args.seq_len / args.batch_tokens if extra_pass else 0),
-        gradient_reduction="sum" if args.optimizer == "muon" else "token_mean",
+        gradient_reduction="sum" if args.optimizer in ("muon", "soap_h") else "token_mean",
         microbatches_per_step=math.ceil(args.batch_tokens / args.seq_len / args.microbatch_size),
         target_val_loss=3.28, source_bundle=str(bundle), source_sha256=hashes,
         platform=platform.platform(), cuda_version=torch.version.cuda,
@@ -465,8 +488,11 @@ def run(args):
         print(f"  Log-cosine trust region: {args.trust_region_max:g} -> {args.trust_region_min:g} "
               f"over {args.trust_region_decay_steps} steps", flush=True)
     if args.hyperball:
-        print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0, "
-              f"coordinate_clip={args.coordinate_clip}, trust_region={trust_region_at_step(args, start_step):g}", flush=True)
+        details = (f"momentum={args.beta1:g}, ema_beta={args.beta2:g}, q_freq={args.precondition_frequency}"
+                   if args.optimizer == "soap_h" else
+                   f"coordinate_clip={args.coordinate_clip}, coordinate_clip_limit={args.coordinate_clip_limit:g}, "
+                   f"trust_region={trust_region_at_step(args, start_step):g}")
+        print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0, {details}", flush=True)
         print(f"  AdamW: embed_lr={args.embed_lr:g} head_lr={args.head_lr:g} "
               f"scalar_lr={args.scalar_lr:g} cooldown_frac={args.cooldown_frac:g}", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,

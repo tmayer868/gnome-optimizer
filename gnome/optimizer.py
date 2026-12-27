@@ -298,7 +298,7 @@ class Gnome(Optimizer):
     The first step for each parameter builds its basis without updating the
     parameter. Later steps divide the bias-corrected gradient average by the
     damped curvature average, then optionally clamp each rotated coordinate
-    to ``[-1, 1]`` before rotating back.
+    to the configured limit before rotating back.
 
     Args:
         params: Iterable of parameters or parameter groups.
@@ -313,9 +313,11 @@ class Gnome(Optimizer):
         weight_decay: Decoupled weight decay coefficient. After the update,
             the parameter is multiplied by ``1 - lr * weight_decay`` when
             weight decay is positive.
-        coordinate_clip: Clamp the damped update to ``[-1, 1]`` in the
+        coordinate_clip: Clamp each coordinate of the damped update in the
             eigenbasis before rotating back. Defaults to True. Independent
             of the damping solve and global gradient clipping.
+        coordinate_clip_limit: Positive magnitude bound for the coordinate
+            clamp. Defaults to 1.0 and is unused when coordinate_clip is False.
         hyperball: For nonzero matrix weights, rescale the damped
             direction to the weight norm before applying the learning rate,
             then restore the original norm. The trust radius controls the
@@ -405,6 +407,7 @@ class Gnome(Optimizer):
         relative_l2_smoothing: float = 1e-4,
         hyperball: bool = False,
         coordinate_clip: bool = True,
+        coordinate_clip_limit: float = 1.0,
     ):
         if lr < 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -444,6 +447,7 @@ class Gnome(Optimizer):
             basis_transport=basis_transport,
             hyperball=hyperball,
             coordinate_clip=coordinate_clip,
+            coordinate_clip_limit=coordinate_clip_limit,
         )
         super().__init__(params, defaults)
         self._data_format = data_format
@@ -463,6 +467,9 @@ class Gnome(Optimizer):
     def _validate_param_group(group: dict) -> None:
         if not isinstance(group["coordinate_clip"], bool):
             raise ValueError("coordinate_clip must be a bool")
+        limit = group["coordinate_clip_limit"]
+        if not math.isfinite(limit) or limit <= 0:
+            raise ValueError("coordinate_clip_limit must be finite and positive")
         if not isinstance(group["hyperball"], bool):
             raise ValueError("hyperball must be a bool")
         if group["hyperball"] and group["weight_decay"] != 0:
@@ -591,6 +598,7 @@ class Gnome(Optimizer):
             {"basis_transport": self.defaults["basis_transport"],
              "hyperball": False,
              "coordinate_clip": True,
+             "coordinate_clip_limit": 1.0,
              "use_soap_basis": group.get("use_soap_basi", False),
              **{key: value for key, value in group.items() if key != "use_soap_basi"}}
             for group in state_dict["param_groups"]
@@ -1485,7 +1493,8 @@ class Gnome(Optimizer):
 
         update_rot = grad_hat / gnd_hat.add(lam)
         if group["coordinate_clip"]:
-            update_rot.clamp_(-1.0, 1.0)
+            limit = group["coordinate_clip_limit"]
+            update_rot.clamp_(-limit, limit)
         update = self._project_back(
             update_rot, state,
             merge_dims=group["merge_dims"],
