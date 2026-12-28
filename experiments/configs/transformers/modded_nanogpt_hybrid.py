@@ -4,7 +4,6 @@ from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG as GN
 
 HYBRID = {
     'gnome_head': True,
-    'head_lr': 0.002,
     'aux_batch_size': 5,
     'coordinate_clip': True,
     'coordinate_clip_limit': 0.2,
@@ -16,6 +15,7 @@ HYBRID = {
 CONFIG = {
     **GNOME_H,
     **HYBRID,
+    'head_lr': 0.003,
     'trust_region_max': 100.0,
     'trust_region_min': 1.0,
     'trust_region_decay_steps': 700,

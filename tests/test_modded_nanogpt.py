@@ -479,12 +479,14 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     for g in (embed, scalar):
         assert g["betas"] == (0.8, 0.95) and g["eps"] == 1e-10
     hidden_lr = 0.018 if hyperball else 0.002
+    head_lr = 0.003 if suffix == "" else 0.002
     assert args.lr == hidden["lr"] == hidden_lr
+    assert args.head_lr == head["lr"] == head_lr
     for t in range(3125):
         logged = bench.set_learning_rates(opts, args, t)
         factor = min(1., (1 - t/3125) / 0.4)
         assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * (1 - t/3200)**1.25
-        assert logged["head_lr"] == head["lr"] == 0.002 * factor
+        assert logged["head_lr"] == head["lr"] == head_lr * factor
         assert logged["embed_lr"] == embed["lr"] == 0.3 * factor
         assert logged["scalar_lr"] == scalar["lr"] == 0.01 * factor
 

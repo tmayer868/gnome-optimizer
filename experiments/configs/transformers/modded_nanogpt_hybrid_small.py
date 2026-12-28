@@ -6,6 +6,7 @@ from experiments.configs.transformers.modded_nanogpt_hybrid import HYBRID
 CONFIG = {
     **SMALL,
     **HYBRID,
+    'head_lr': 0.002,
     'trust_region': 1.0,
     'trust_region_decay_steps': 0,
     'trust_region_min': None,
