@@ -2,9 +2,13 @@
 
 from experiments.configs.transformers.modded_nanogpt_hybrid import CONFIG as HYBRID
 
+STEPS = 3000
+COOLDOWN_START = 1250
+
 CONFIG = {
     **HYBRID,
-    'steps': 3000,
+    'steps': STEPS,
+    'cooldown_frac': 1 - COOLDOWN_START / STEPS,
     # Keep the same fraction of the hidden polynomial schedule (3125 / 3200).
     'hyperball_lr_steps': 3072,
 }

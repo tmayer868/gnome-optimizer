@@ -97,11 +97,13 @@ The output head retains `head_lr=0.002` and the linear cooldown. The preset is
 Use `./scripts/run_thunder_hybrid.sh --3k` to target validation loss below
 3.28 within 3,000 steps (1,572,864,000 training tokens). This full-size GNOME-H
 preset scales the hidden schedule to `0.018 * (1 - t / 3072) ** 1.25`.
-The head, embedding and scalar cooldown starts at step 1,800. The trust radius
+The head, embedding and scalar cooldown starts at step 1,250 and spans the
+remaining 1,750 steps. The trust radius
 still reaches 1 at step 700. The default launch keeps the 3,125-step schedule.
 
-The cooldown multiplies each initial rate by `min(1, (1 - t / steps) / 0.4)`
-at zero-based update `t`. All groups use zero weight decay. The GNOME groups
+The cooldown multiplies each initial rate by `min(1, (1 - t / steps) / cooldown_frac)`
+at zero-based update `t`. The fraction is 1,750/3,000 for `--3k` and 0.4
+for the other presets. All groups use zero weight decay. The GNOME groups
 share one five-sequence Hutchinson pass and use token-mean gradients,
 betas (0.9, 0.99), epsilon 1e-24 and coordinate clipping at ±0.2.
 On the full model, both GNOME groups use log-cosine trust radius decay from

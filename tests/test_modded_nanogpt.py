@@ -483,15 +483,16 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
         assert g["betas"] == (0.8, 0.95) and g["eps"] == 1e-10
     hidden_lr = 0.018 if hyperball else 0.002
     head_lr = 0.003 if suffix in ("", "_3k") else 0.002
+    cooldown_start = 1250 if suffix == "_3k" else 1875
     assert args.lr == hidden["lr"] == hidden_lr
     assert args.head_lr == head["lr"] == head_lr
     for t in range(steps):
         logged = bench.set_learning_rates(opts, args, t)
-        factor = min(1., (1 - t/steps) / 0.4)
+        factor = min(1., (steps - t) / (steps - cooldown_start))
         assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * (1 - t/horizon)**1.25
-        assert logged["head_lr"] == head["lr"] == head_lr * factor
-        assert logged["embed_lr"] == embed["lr"] == 0.3 * factor
-        assert logged["scalar_lr"] == scalar["lr"] == 0.01 * factor
+        assert logged["head_lr"] == head["lr"] == pytest.approx(head_lr * factor)
+        assert logged["embed_lr"] == embed["lr"] == pytest.approx(0.3 * factor)
+        assert logged["scalar_lr"] == scalar["lr"] == pytest.approx(0.01 * factor)
 
 
 @pytest.mark.parametrize("hyperball", [True, False])
