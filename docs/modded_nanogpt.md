@@ -88,6 +88,12 @@ The runner downloads missing FineWeb shards automatically.
 | Embeddings | AdamW | 0.3 | Linear cooldown |
 | Biases and RMSNorm gains | AdamW | 0.01 | Linear cooldown |
 
+Run `./scripts/run_thunder_hybrid.sh --gnome` for the full-size ablation with
+ordinary GNOME on both hidden matrices and the output weight. The hidden
+matrices can change norm and use `lr=0.002` with the same polynomial decay.
+The output head retains `head_lr=0.002` and the linear cooldown. The preset is
+`experiments/configs/transformers/modded_nanogpt_hybrid_gnome.py`.
+
 The cooldown multiplies each initial rate by `min(1, (1 - t / 3125) / 0.4)`
 at zero-based update `t`. All groups use zero weight decay. The GNOME groups
 share one five-sequence Hutchinson pass and use token-mean gradients,
@@ -95,7 +101,7 @@ betas (0.9, 0.99), epsilon 1e-24 and coordinate clipping at ±0.2.
 On the full model, both GNOME groups use log-cosine trust radius decay from
 100 at step 0 to 10 at step 350 and 1 at step 700, then hold at 1.
 The small preset keeps the radius fixed at 1 throughout training.
-Only the hidden matrices preserve their Frobenius norms. Both GNOME
+In the default and small presets, only the hidden matrices preserve their Frobenius norms. Both GNOME
 groups initialize their bases on the first update. AdamW uses summed gradients,
 betas (0.8, 0.95) and epsilon 1e-10.
 

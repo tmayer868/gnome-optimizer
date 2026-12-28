@@ -21,9 +21,11 @@ CONFIG = {
     # Hyperball on hidden matrices, Track 3 #27 AdamW on all other parameters.
     # Requires 'soap_h' initialization. Hidden LR decays with lr_pow.
     'hyperball': False,
-    # GNOME-H only: include the output weight in the same Hutchinson pass.
+    # Share one GNOME Hutchinson pass for hidden matrices and output weight.
+    # Embeddings and scalars use AdamW. With hyperball=False, hidden LR starts at lr.
     'gnome_head': False,
     'hyperball_lr': 0.018,
+    # Polynomial schedule duration for hidden matrices in either split setup.
     'hyperball_lr_steps': 3200,
     # Output weight initialization std (default: reference zero init); overrides only the output
     # head

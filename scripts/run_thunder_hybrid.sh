@@ -4,8 +4,9 @@ cd "$(dirname "$0")/.."
 
 case "$*" in
     "")        config=modded_nanogpt_hybrid.py ;;
+    --gnome)   config=modded_nanogpt_hybrid_gnome.py ;;
     --small)   config=modded_nanogpt_hybrid_small.py ;;
-    *)         echo "Usage: $0 [--small]" >&2; exit 2 ;;
+    *)         echo "Usage: $0 [--gnome | --small]" >&2; exit 2 ;;
 esac
 
 exec uv run --extra nanogpt python -u -m experiments.transformers.modded_nanogpt \

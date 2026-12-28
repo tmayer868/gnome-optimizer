@@ -402,13 +402,13 @@ def test_gnome_h_matches_soaph_run1_schedule_and_groups():
 
 
 @pytest.mark.parametrize("use_soap_basis", [True, False])
-@pytest.mark.parametrize("gnome_head", [False, True])
-def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means(monkeypatch, use_soap_basis, gnome_head):
+@pytest.mark.parametrize("hyperball,gnome_head", [(True, False), (True, True), (False, True)])
+def test_shared_backward_preserves_adamw_sums_and_gnome_means(monkeypatch, use_soap_basis, hyperball, gnome_head):
     from experiments.configs.transformers.modded_nanogpt_gnome_h import CONFIG
 
     torch.manual_seed(42)
     args = bench.parse_args(dict(CONFIG, microbatch_size=2, aux_batch_size=2, gnome_head=gnome_head,
-                                 use_soap_basis=use_soap_basis))
+                                 hyperball=hyperball, use_soap_basis=use_soap_basis))
     model = GPT(32, 1, 16, 8, initialization="soap_h", head_init_std=0.02)
     ref = deepcopy(model)
     opts = bench.build_optimizers(model, args, torch.device("cpu"))
@@ -444,6 +444,7 @@ def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means(monkeypat
 
 @pytest.mark.parametrize("suffix,params,tokens,decay_steps,radii", [
     ("", 162354816, 524288, 700, [100, 10, 1, 1]),
+    ("_gnome", 162354816, 524288, 700, [100, 10, 1, 1]),
     ("_small", 49326720, 32768, 0, [1, 1, 1, 1]),
 ])
 def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii):
@@ -466,7 +467,9 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     assert set(scalar["params"]) == {p for p in model.parameters() if p.ndim < 2}
     assert head["params"] == [model.proj.weight] and not head["hyperball"]
     assert set(hidden["params"]) == {p for p in model.blocks.parameters() if p.ndim == 2}
-    assert hidden["hyperball"] and all(g["weight_decay"] == 0 for g in (hidden, head, embed, scalar))
+    hyperball = suffix != "_gnome"
+    assert args.hyperball == hidden["hyperball"] == hyperball
+    assert all(g["weight_decay"] == 0 for g in (hidden, head, embed, scalar))
     for g in (hidden, head):
         assert g["betas"] == (0.9, 0.99) and g["eps"] == 1e-24
         assert g["coordinate_clip"] and g["coordinate_clip_limit"] == 0.2
@@ -475,19 +478,22 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     assert [bench.trust_region_at_step(args, t) for t in (0, 350, 700, 3124)] == pytest.approx(radii)
     for g in (embed, scalar):
         assert g["betas"] == (0.8, 0.95) and g["eps"] == 1e-10
+    hidden_lr = 0.018 if hyperball else 0.002
+    assert args.lr == hidden["lr"] == hidden_lr
     for t in range(3125):
         logged = bench.set_learning_rates(opts, args, t)
         factor = min(1., (1 - t/3125) / 0.4)
-        assert logged["hyperball_lr"] == hidden["lr"] == 0.018 * (1 - t/3200)**1.25
+        assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * (1 - t/3200)**1.25
         assert logged["head_lr"] == head["lr"] == 0.002 * factor
         assert logged["embed_lr"] == embed["lr"] == 0.3 * factor
         assert logged["scalar_lr"] == scalar["lr"] == 0.01 * factor
 
 
-def test_hybrid_uses_one_probe_and_updates_zero_head():
+@pytest.mark.parametrize("hyperball", [True, False])
+def test_hybrid_uses_one_probe_and_updates_zero_head(hyperball):
     from experiments.configs.transformers.modded_nanogpt_hybrid import CONFIG
 
-    args = bench.parse_args(dict(CONFIG, microbatch_size=2, max_precond_dim=16))
+    args = bench.parse_args(dict(CONFIG, hyperball=hyperball, microbatch_size=2, max_precond_dim=16))
     torch.manual_seed(9)
     model = GPT(32, 1, 16, 8, initialization=args.initialization)
     device = torch.device("cpu")
@@ -504,8 +510,11 @@ def test_hybrid_uses_one_probe_and_updates_zero_head():
     assert model.proj.weight.norm() > 0
     assert all(torch.isfinite(p).all() for p in model.parameters())
     assert all(not torch.equal(p, old) for p, old in zip(hidden, before))
-    for p, old in zip(hidden, before):
-        torch.testing.assert_close(p.norm(), old.norm())
+    if hyperball:
+        for p, old in zip(hidden, before):
+            torch.testing.assert_close(p.norm(), old.norm())
+    else:
+        assert any(not torch.isclose(p.norm(), old.norm()) for p, old in zip(hidden, before))
 
 
 def test_3070_preset_only_changes_memory_settings():
@@ -763,8 +772,8 @@ def _run_records(args):
 
 
 @pytest.mark.parametrize("preset,real_data", [("gnome_h_3070", False), ("gnome_h_3070", True),
-                                             ("soap_h_local", True), ("hybrid", True)])
-def test_hyperball_validation_resume_reproduces_uninterrupted_run(tmp_path, preset, real_data, monkeypatch):
+                                             ("soap_h_local", True), ("hybrid", True), ("hybrid_gnome", True)])
+def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, preset, real_data, monkeypatch):
     from experiments.common.config import load_config_dict
     folder = Path(bench.__file__).parents[1] / "configs/transformers"
     config = load_config_dict(folder / f"modded_nanogpt_{preset}.py")
@@ -967,7 +976,8 @@ def test_device_selection(monkeypatch):
 
 @pytest.mark.parametrize("argv", [
     ["--hyperball"], ["--hyperball", "--initialization", "soap_h", "--optimizer", "muon"],
-    ["--gnome-head"], ["--gnome-head", "--hyperball", "--initialization", "soap_h", "--optimizer", "soap_h"],
+    ["--gnome-head", "--optimizer", "gnome_fisher"], ["--gnome-head", "--hyperball-lr-steps", "1"],
+    ["--gnome-head", "--hyperball", "--initialization", "soap_h", "--optimizer", "soap_h"],
     ["--hyperball-lr", "nan"], ["--hyperball-lr", "0"], ["--initialization", "unknown"],
     ["--batch-tokens", "13"], ["--seq-len", "0"], ["--synthetic"],
     ["--head-dim", "127"], ["--steps", "0"], ["--val-every", "0"],

@@ -41,6 +41,11 @@ DEV = dict(vocab_size=50304, n_layer=2, n_embd=128, head_dim=64,
            seq_len=64, batch_tokens=256, val_tokens=512)
 
 
+def uses_split_groups(args):
+    """Hidden matrices have their own schedule, with AdamW on embeddings and scalars."""
+    return args.hyperball or args.gnome_head
+
+
 def parse_args(argv=None):
     from experiments.common.config import ConfigParser
     p = ConfigParser(__file__)
@@ -112,8 +117,8 @@ def parse_args(argv=None):
             p.error("log-cosine decay requires 0 < trust_region_min <= trust_region_max")
     if not math.isfinite(args.hyperball_lr) or args.hyperball_lr <= 0:
         p.error("hyperball_lr must be finite and positive")
-    if args.gnome_head and not (args.hyperball and args.optimizer == "gnome_hutchinson"):
-        p.error("gnome_head requires gnome_hutchinson and hyperball=True")
+    if args.gnome_head and args.optimizer != "gnome_hutchinson":
+        p.error("gnome_head requires gnome_hutchinson")
     if args.optimizer == "soap_h":
         if not args.hyperball:
             p.error("soap_h requires hyperball=True")
@@ -124,10 +129,11 @@ def parse_args(argv=None):
             p.error("hyperball requires Gnome or soap_h")
         if args.initialization != "soap_h":
             p.error("hyperball requires initialization='soap_h' to avoid frozen zero projections")
-        if args.hyperball_lr_steps < args.steps or not math.isfinite(args.lr_pow) or args.lr_pow <= 0:
-            p.error("Hyperball requires hyperball_lr_steps >= steps and a positive finite lr_pow")
         args.lr = args.hyperball_lr
         args.weight_decay = 0.0
+    if uses_split_groups(args):
+        if args.hyperball_lr_steps < args.steps or not math.isfinite(args.lr_pow) or args.lr_pow <= 0:
+            p.error("Hidden schedule requires hyperball_lr_steps >= steps and a positive finite lr_pow")
     if args.download_shards is not None and not 0 <= args.download_shards <= MAX_TRAIN_SHARDS:
         p.error(f"download_shards must be None or between 0 and {MAX_TRAIN_SHARDS}")
     if args.download_only and args.download_shards == 0:
@@ -202,7 +208,7 @@ def trust_region_at_step(args, step):
 
 def auxiliary_adamw(model, args, device):
     # #27 has separate AdamW hyperparameters from the hidden optimizer.
-    betas, eps = ((0.8, 0.95), 1e-10) if args.hyperball else ((args.beta1, args.beta2), args.eps)
+    betas, eps = ((0.8, 0.95), 1e-10) if uses_split_groups(args) else ((args.beta1, args.beta2), args.eps)
     groups = [dict(params=[model.embed.weight], lr=args.embed_lr)]
     if not args.gnome_head:
         groups.append(dict(params=[model.proj.weight], lr=args.head_lr))
@@ -216,10 +222,10 @@ def build_optimizers(model, args, device):
                   betas=(args.beta1, args.beta2), eps=args.eps)
     if args.optimizer.startswith("gnome"):
         parameters = ([p for p in model.blocks.parameters() if p.ndim == 2]
-                      if args.hyperball else model.parameters())
+                      if uses_split_groups(args) else model.parameters())
         if args.gnome_head:
             # One optimizer computes a joint surrogate VJP for both groups.
-            parameters = [dict(params=parameters, hyperball=True),
+            parameters = [dict(params=parameters, hyperball=args.hyperball),
                           dict(params=[model.proj.weight], lr=args.head_lr, hyperball=False)]
         gnome = Gnome(
             parameters, **common, hyperball=args.hyperball,
@@ -231,7 +237,7 @@ def build_optimizers(model, args, device):
             norm_free=False,
             trust_radius=trust_region_at_step(args, 0) or None, max_grad_norm=args.max_grad_norm or None,
         )
-        optimizers = [auxiliary_adamw(model, args, device), gnome] if args.hyperball else [gnome]
+        optimizers = [auxiliary_adamw(model, args, device), gnome] if uses_split_groups(args) else [gnome]
     elif args.optimizer == "soap_h":
         # All four hidden matrix families use identical per-matrix settings in #27.
         hidden = SOAPH([p for p in model.blocks.parameters() if p.ndim == 2],
@@ -265,18 +271,17 @@ def set_learning_rates(optimizers, args, step):
     )
     for opt in optimizers:
         for group in opt.param_groups:
-            scale = multiplier
-            if group.get("hyperball"):
-                # #27 uses step / 3200 even though the final update is step 3124.
-                scale = (1 - step / args.hyperball_lr_steps) ** args.lr_pow
-            group["lr"] = group["initial_lr"] * scale
-    if args.hyperball:
+            group["lr"] = group["initial_lr"] * multiplier
+    if uses_split_groups(args):
         adamw, matrices = optimizers
         embed, scalar = adamw.param_groups[0], adamw.param_groups[-1]
         head = (matrices if args.gnome_head else adamw).param_groups[1]
-        lr = matrices.param_groups[0]["lr"]
-        return dict(lr=lr, hyperball_lr=lr, embed_lr=embed["lr"],
-                    head_lr=head["lr"], scalar_lr=scalar["lr"])
+        hidden = matrices.param_groups[0]
+        # Keep #27's longer polynomial schedule even when removing the norm constraint.
+        hidden["lr"] = hidden["initial_lr"] * (1 - step / args.hyperball_lr_steps) ** args.lr_pow
+        rates = dict(lr=hidden["lr"], embed_lr=embed["lr"], head_lr=head["lr"], scalar_lr=scalar["lr"])
+        rates["hyperball_lr" if args.hyperball else "hidden_lr"] = hidden["lr"]
+        return rates
     return dict(lr=args.lr * multiplier)
 
 
@@ -314,13 +319,13 @@ def train_step(model, optimizers, batch, args, device, aux_generator):
                 num_rows=len(indices) * targets.size(1),
                 vocab_chunk_size=args.aux_vocab_chunk_size,
             )
-        if not args.hyperball:
+        if not uses_split_groups(args):
             closures = [make_closure(inputs[i:i + args.microbatch_size], targets[i:i + args.microbatch_size])
                         for i in range(0, len(inputs), args.microbatch_size)]
             # Gnome weights each closure by its token count, including partial microbatches.
             return float(optimizers[0].step(closures, auxiliary).item())
 
-    if args.hyperball:
+    if uses_split_groups(args):
         adamw, matrices = optimizers
         model.zero_grad(set_to_none=True)
         loss_value = _summed_token_loss(model, batch, args.microbatch_size, device, backward=True)
@@ -387,6 +392,7 @@ def source_bundle(path):
                root / "experiments/configs/transformers/modded_nanogpt.py",
                root / "scripts/run_thunder_hybrid.sh",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid.py",
+               root / "experiments/configs/transformers/modded_nanogpt_hybrid_gnome.py",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid_small.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h_local.py",
@@ -450,7 +456,10 @@ def run(args):
     extra_pass = args.optimizer.startswith("gnome")
     matches = not args.synthetic and all(getattr(args, k) == v for k, v in REFERENCE.items())
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    variant = args.optimizer + ("_hyperball_adamw" if args.hyperball else "")
+    split_groups = uses_split_groups(args)
+    variant = args.optimizer + ("_hyperball" if args.hyperball else "")
+    if split_groups:
+        variant += "_adamw"
     if args.gnome_head:
         variant += "_gnome_head"
     run_id = f"{EXPERIMENT}_{variant}_seed{args.seed}_{uuid.uuid4().hex[:12]}"
@@ -473,7 +482,7 @@ def run(args):
         device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
         submission_ready=False,  # requires upstream-format log packaging and statistical evidence
     )
-    if args.hyperball:
+    if split_groups:
         adam_group = optimizers[0].param_groups[0]
         config.update(head_optimizer="gnome" if args.gnome_head else "adamw",
                       head_lr_schedule=args.lr_schedule,
@@ -502,12 +511,13 @@ def run(args):
     if args.trust_region_decay_steps:
         print(f"  Log-cosine trust region: {args.trust_region_max:g} -> {args.trust_region_min:g} "
               f"over {args.trust_region_decay_steps} steps", flush=True)
-    if args.hyperball:
+    if split_groups:
         details = (f"momentum={args.beta1:g}, ema_beta={args.beta2:g}, q_freq={args.precondition_frequency}"
                    if args.optimizer == "soap_h" else
                    f"coordinate_clip={args.coordinate_clip}, coordinate_clip_limit={args.coordinate_clip_limit:g}, "
                    f"trust_region={trust_region_at_step(args, start_step):g}")
-        print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0, {details}", flush=True)
+        mode = "Hyperball" if args.hyperball else "GNOME"
+        print(f"  {mode} on hidden matrices: lr={args.lr:g}, weight_decay={args.weight_decay:g}, {details}", flush=True)
         head_optimizer = config["head_optimizer"]
         print(f"  Output weight: {head_optimizer} head_lr={args.head_lr:g}", flush=True)
         if args.gnome_head:
@@ -523,10 +533,10 @@ def run(args):
         for step in range(start_step, args.steps + 1):
             interval = args.val_every or (125 if step / args.steps < 0.9 else 25)
             already_validated = args.resume_from is not None and step == start_step
-            if (not already_validated and (step > 0 or args.hyperball)
+            if (not already_validated and (step > 0 or split_groups)
                     and (step == args.steps or step % interval == 0)):
                 final_val_loss = evaluate(forward_model, val_batch, args.microbatch_size, device,
-                                          summed_loss=args.hyperball)
+                                          summed_loss=split_groups)
                 checkpoint = None
                 if args.save_checkpoint and not diverged(final_val_loss):
                     dest = output / f"{run_id}.pt"
@@ -575,7 +585,7 @@ def run(args):
                 raise SystemExit(DIVERGED_EXIT)
             if not args.quiet and (completed_steps % args.log_every == 0 or completed_steps == args.steps):
                 settings = " ".join(f"{key}={value:.3e}" for key, value in step_metrics.items()
-                                    if key != "lr" or not args.hyperball)
+                                    if key != "lr" or not split_groups)
                 print(f"  step {completed_steps}/{args.steps} loss={loss:.5f} "
                       f"{settings} {elapsed:.2f}s", flush=True)
         path = log.finish(completed=True, completed_steps=completed_steps, final_val_loss=final_val_loss,
