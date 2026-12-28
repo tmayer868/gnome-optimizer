@@ -57,6 +57,9 @@ def restore_checkpoint(path, *, config, model, optimizers, train, auxiliary_rng,
     if saved.get("version") != 1:
         raise ValueError("Resume requires a validation checkpoint with stream and RNG state")
     previous = saved["config"]
+    if config.get("gnome_head", False) != previous.get("gnome_head", False):
+        raise ValueError("Checkpoint output optimizer differs (gnome_head). Start a fresh run or "
+                         "resume with the original output optimizer.")
     fixed = ("optimizer", "hyperball", "max_precond_dim", "vocab_size", "n_layer",
              "n_embd", "head_dim", "seq_len", "batch_tokens", "val_tokens", "synthetic",
              "seed", "initialization", "fp32_embedding", "compute_dtype", "device")

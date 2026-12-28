@@ -21,6 +21,8 @@ CONFIG = {
     # Hyperball on hidden matrices, Track 3 #27 AdamW on all other parameters.
     # Requires 'soap_h' initialization. Hidden LR decays with lr_pow.
     'hyperball': False,
+    # GNOME-H only: include the output weight in the same Hutchinson pass.
+    'gnome_head': False,
     'hyperball_lr': 0.018,
     'hyperball_lr_steps': 3200,
     # Output weight initialization std (default: reference zero init); overrides only the output
@@ -69,7 +71,7 @@ CONFIG = {
     'muon_momentum': 0.95,
     # Muon / GNOME-H auxiliary AdamW embedding LR (default: 0.7)
     'embed_lr': None,
-    # Auxiliary AdamW only
+    # Output weight, either AdamW or ordinary Gnome in the hybrid preset.
     'head_lr': 0.004,
     # Auxiliary AdamW only
     'scalar_lr': 0.015,

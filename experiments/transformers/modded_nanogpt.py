@@ -112,6 +112,8 @@ def parse_args(argv=None):
             p.error("log-cosine decay requires 0 < trust_region_min <= trust_region_max")
     if not math.isfinite(args.hyperball_lr) or args.hyperball_lr <= 0:
         p.error("hyperball_lr must be finite and positive")
+    if args.gnome_head and not (args.hyperball and args.optimizer == "gnome_hutchinson"):
+        p.error("gnome_head requires gnome_hutchinson and hyperball=True")
     if args.optimizer == "soap_h":
         if not args.hyperball:
             p.error("soap_h requires hyperball=True")
@@ -201,11 +203,12 @@ def trust_region_at_step(args, step):
 def auxiliary_adamw(model, args, device):
     # #27 has separate AdamW hyperparameters from the hidden optimizer.
     betas, eps = ((0.8, 0.95), 1e-10) if args.hyperball else ((args.beta1, args.beta2), args.eps)
-    return torch.optim.AdamW([
-        dict(params=[model.embed.weight], lr=args.embed_lr),
-        dict(params=[model.proj.weight], lr=args.head_lr),
-        dict(params=[p for p in model.parameters() if p.ndim < 2], lr=args.scalar_lr),
-    ], betas=betas, eps=eps, weight_decay=args.aux_weight_decay, fused=device.type == "cuda")
+    groups = [dict(params=[model.embed.weight], lr=args.embed_lr)]
+    if not args.gnome_head:
+        groups.append(dict(params=[model.proj.weight], lr=args.head_lr))
+    groups.append(dict(params=[p for p in model.parameters() if p.ndim < 2], lr=args.scalar_lr))
+    return torch.optim.AdamW(groups, betas=betas, eps=eps, weight_decay=args.aux_weight_decay,
+                             fused=device.type == "cuda")
 
 
 def build_optimizers(model, args, device):
@@ -214,6 +217,10 @@ def build_optimizers(model, args, device):
     if args.optimizer.startswith("gnome"):
         parameters = ([p for p in model.blocks.parameters() if p.ndim == 2]
                       if args.hyperball else model.parameters())
+        if args.gnome_head:
+            # One optimizer computes a joint surrogate VJP for both groups.
+            parameters = [dict(params=parameters, hyperball=True),
+                          dict(params=[model.proj.weight], lr=args.head_lr, hyperball=False)]
         gnome = Gnome(
             parameters, **common, hyperball=args.hyperball,
             coordinate_clip=args.coordinate_clip, coordinate_clip_limit=args.coordinate_clip_limit,
@@ -264,9 +271,10 @@ def set_learning_rates(optimizers, args, step):
                 scale = (1 - step / args.hyperball_lr_steps) ** args.lr_pow
             group["lr"] = group["initial_lr"] * scale
     if args.hyperball:
-        adamw, hidden = optimizers
-        embed, head, scalar = adamw.param_groups
-        lr = hidden.param_groups[0]["lr"]
+        adamw, matrices = optimizers
+        embed, scalar = adamw.param_groups[0], adamw.param_groups[-1]
+        head = (matrices if args.gnome_head else adamw).param_groups[1]
+        lr = matrices.param_groups[0]["lr"]
         return dict(lr=lr, hyperball_lr=lr, embed_lr=embed["lr"],
                     head_lr=head["lr"], scalar_lr=scalar["lr"])
     return dict(lr=args.lr * multiplier)
@@ -313,20 +321,20 @@ def train_step(model, optimizers, batch, args, device, aux_generator):
             return float(optimizers[0].step(closures, auxiliary).item())
 
     if args.hyperball:
-        adamw, hidden = optimizers
+        adamw, matrices = optimizers
         model.zero_grad(set_to_none=True)
         loss_value = _summed_token_loss(model, batch, args.microbatch_size, device, backward=True)
         if not diverged(loss_value):
             if args.optimizer == "soap_h":
                 adamw.step()
-                hidden.step()
+                matrices.step()
             else:
                 # AdamW consumes the summed gradients unchanged. Only Gnome
                 # needs a token mean to match its normalized GGN estimate.
-                for group in hidden.param_groups:
+                for group in matrices.param_groups:
                     for p in group["params"]:
                         p.grad.div_(targets.numel())
-                hidden.step_from_grads(auxiliary)
+                matrices.step_from_grads(auxiliary)
                 adamw.step()
         model.zero_grad(set_to_none=True)
         return loss_value
@@ -377,6 +385,9 @@ def source_bundle(path):
                Path(__file__).with_name("modded_nanogpt_checkpoint.py"),
                Path(__file__).with_name("fineweb_data.py"), root / "pyproject.toml",
                root / "experiments/configs/transformers/modded_nanogpt.py",
+               root / "scripts/run_thunder_hybrid.sh",
+               root / "experiments/configs/transformers/modded_nanogpt_hybrid.py",
+               root / "experiments/configs/transformers/modded_nanogpt_hybrid_small.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h_local.py",
                root / "experiments/configs/transformers/modded_nanogpt_soap_h_local.py",
@@ -440,6 +451,8 @@ def run(args):
     matches = not args.synthetic and all(getattr(args, k) == v for k, v in REFERENCE.items())
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
     variant = args.optimizer + ("_hyperball_adamw" if args.hyperball else "")
+    if args.gnome_head:
+        variant += "_gnome_head"
     run_id = f"{EXPERIMENT}_{variant}_seed{args.seed}_{uuid.uuid4().hex[:12]}"
     output = args.runs_dir / EXPERIMENT
     output.mkdir(parents=True, exist_ok=True)
@@ -462,7 +475,9 @@ def run(args):
     )
     if args.hyperball:
         adam_group = optimizers[0].param_groups[0]
-        config.update(aux_optimizer="adamw", aux_betas=adam_group["betas"], aux_eps=adam_group["eps"],
+        config.update(head_optimizer="gnome" if args.gnome_head else "adamw",
+                      head_lr_schedule=args.lr_schedule,
+                      aux_optimizer="adamw", aux_betas=adam_group["betas"], aux_eps=adam_group["eps"],
                       aux_gradient_reduction="sum", hidden_lr_schedule="polynomial",
                       aux_lr_schedule=args.lr_schedule, comparison_run="Track 3 #27 SOAPH_run1")
     if not args.synthetic:
@@ -493,8 +508,13 @@ def run(args):
                    f"coordinate_clip={args.coordinate_clip}, coordinate_clip_limit={args.coordinate_clip_limit:g}, "
                    f"trust_region={trust_region_at_step(args, start_step):g}")
         print(f"  Hyperball on hidden matrices: lr={args.hyperball_lr:g}, weight_decay=0, {details}", flush=True)
-        print(f"  AdamW: embed_lr={args.embed_lr:g} head_lr={args.head_lr:g} "
-              f"scalar_lr={args.scalar_lr:g} cooldown_frac={args.cooldown_frac:g}", flush=True)
+        head_optimizer = config["head_optimizer"]
+        print(f"  Output weight: {head_optimizer} head_lr={args.head_lr:g}", flush=True)
+        if args.gnome_head:
+            print(f"  Shared GNOME: betas=({args.beta1:g}, {args.beta2:g}) eps={args.eps:g} "
+                  f"aux_batch_size={args.aux_batch_size}", flush=True)
+        print(f"  AdamW: embed_lr={args.embed_lr:g} scalar_lr={args.scalar_lr:g} "
+              f"cooldown_frac={args.cooldown_frac:g}", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,
                    runs_dir=str(args.runs_dir), run_id=run_id) as log:
         completed_steps = start_step
@@ -542,7 +562,7 @@ def run(args):
             elapsed = time.perf_counter() - started
             training_seconds += elapsed
             completed_steps = step + 1
-            if device.type == "cuda" and (args.aux_microbatch_size or args.aux_vocab_chunk_size):
+            if device.type == "cuda" and (args.gnome_head or args.aux_microbatch_size or args.aux_vocab_chunk_size):
                 step_metrics["peak_allocated_gib"] = torch.cuda.max_memory_allocated(device) / 2**30
                 step_metrics["peak_reserved_gib"] = torch.cuda.max_memory_reserved(device) / 2**30
             log.log_train(completed_steps, loss=loss, **step_metrics,

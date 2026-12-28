@@ -66,6 +66,40 @@ for token embeddings, output weights, and all 1D parameters. It retains summed
 token gradients, as upstream does. Gnome uses token-mean gradients to match
 its curvature normalization. Clipping is off by default.
 
+## Thunder hybrid GNOME-H
+
+Run this from the repository root on a CUDA instance with `uv` installed.
+
+```bash
+./scripts/run_thunder_hybrid.sh
+```
+
+The default is the full 162,354,816-parameter model with 512 sequences of
+1,024 tokens per step, microbatch size 16 and 1,638,400,000 training tokens.
+Use `./scripts/run_thunder_hybrid.sh --small` for the 49,326,720-parameter
+comparison with 256 sequences of 128 tokens, microbatch size 8 and 102,400,000
+training tokens. Both presets run 3,125 steps with BF16 and compilation.
+The runner downloads missing FineWeb shards automatically.
+
+| Parameters | Optimizer | Initial LR | Schedule |
+|---|---|---:|---|
+| Attention and MLP matrices | GNOME-H | 0.018 | Multiply by `(1 - t / 3200) ** 1.25` |
+| Output projection weight | GNOME | 0.002 | Linear cooldown |
+| Embeddings | AdamW | 0.3 | Linear cooldown |
+| Biases and RMSNorm gains | AdamW | 0.01 | Linear cooldown |
+
+The cooldown multiplies each initial rate by `min(1, (1 - t / 3125) / 0.4)`
+at zero-based update `t`. All groups use zero weight decay. The GNOME groups
+share one five-sequence Hutchinson pass and use token-mean gradients,
+betas (0.9, 0.99), epsilon 1e-24, fixed radius 1 and coordinate clipping at
+±0.2. Only the hidden matrices preserve their Frobenius norms. Both GNOME
+groups initialize their bases on the first update. AdamW uses summed gradients,
+betas (0.8, 0.95) and epsilon 1e-10.
+
+Each launch starts a fresh run with its own rolling checkpoint. Set
+`resume_from` in the matching hybrid config to continue a hybrid run.
+Checkpoints with an AdamW head lack the GNOME head state required to resume.
+
 ## Experimental GNOME-H
 
 From the repository root, run the GNOME-H config on one GPU.
