@@ -442,8 +442,11 @@ def test_gnome_h_shared_backward_preserves_adamw_sums_and_hidden_means(monkeypat
     assert all(p.grad is None for p in model.parameters())
 
 
-@pytest.mark.parametrize("suffix,params,tokens", [("", 162354816, 524288), ("_small", 49326720, 32768)])
-def test_hybrid_layout_and_schedules(suffix, params, tokens):
+@pytest.mark.parametrize("suffix,params,tokens,decay_steps,radii", [
+    ("", 162354816, 524288, 700, [100, 10, 1, 1]),
+    ("_small", 49326720, 32768, 0, [1, 1, 1, 1]),
+])
+def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii):
     filename = f"modded_nanogpt_hybrid{suffix}.py"
     path = Path(bench.__file__).parents[1] / "configs/transformers" / filename
     args = bench.parse_args(["--config", str(path)])
@@ -467,7 +470,9 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens):
     for g in (hidden, head):
         assert g["betas"] == (0.9, 0.99) and g["eps"] == 1e-24
         assert g["coordinate_clip"] and g["coordinate_clip_limit"] == 0.2
-        assert g["trust_radius"] == 1.0 and args.trust_region_decay_steps == 0
+        assert g["trust_radius"] == radii[0]
+    assert args.trust_region_decay_steps == decay_steps
+    assert [bench.trust_region_at_step(args, t) for t in (0, 350, 700, 3124)] == pytest.approx(radii)
     for g in (embed, scalar):
         assert g["betas"] == (0.8, 0.95) and g["eps"] == 1e-10
     for t in range(3125):

@@ -3,4 +3,11 @@
 from experiments.configs.transformers.modded_nanogpt_gnome_h_local_cuda import CONFIG as SMALL
 from experiments.configs.transformers.modded_nanogpt_hybrid import HYBRID
 
-CONFIG = {**SMALL, **HYBRID}
+CONFIG = {
+    **SMALL,
+    **HYBRID,
+    'trust_region': 1.0,
+    'trust_region_decay_steps': 0,
+    'trust_region_min': None,
+    'trust_region_max': None,
+}
