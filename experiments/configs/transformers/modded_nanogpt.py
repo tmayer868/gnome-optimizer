@@ -24,6 +24,8 @@ CONFIG = {
     # Share one GNOME Hutchinson pass for hidden matrices and output weight.
     # Embeddings and scalars use AdamW. With hyperball=False, hidden LR starts at lr.
     'gnome_head': False,
+    # Apply the hidden polynomial multiplier to the GNOME head's own starting LR.
+    'head_uses_hidden_schedule': False,
     'hyperball_lr': 0.018,
     # Polynomial schedule duration for hidden matrices in either split setup.
     'hyperball_lr_steps': 3200,

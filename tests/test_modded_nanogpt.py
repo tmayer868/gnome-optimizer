@@ -489,8 +489,10 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     for t in range(steps):
         logged = bench.set_learning_rates(opts, args, t)
         factor = min(1., (steps - t) / (steps - cooldown_start))
-        assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * (1 - t/horizon)**1.25
-        assert logged["head_lr"] == head["lr"] == pytest.approx(head_lr * factor)
+        polynomial = (1 - t / horizon) ** 1.25
+        head_factor = polynomial if suffix == "_3k" else factor
+        assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * polynomial
+        assert logged["head_lr"] == head["lr"] == pytest.approx(head_lr * head_factor)
         assert logged["embed_lr"] == embed["lr"] == pytest.approx(0.3 * factor)
         assert logged["scalar_lr"] == scalar["lr"] == pytest.approx(0.01 * factor)
 
@@ -778,7 +780,8 @@ def _run_records(args):
 
 
 @pytest.mark.parametrize("preset,real_data", [("gnome_h_3070", False), ("gnome_h_3070", True),
-                                             ("soap_h_local", True), ("hybrid", True), ("hybrid_gnome", True)])
+                                             ("soap_h_local", True), ("hybrid", True), ("hybrid_gnome", True),
+                                             ("hybrid_3k", True)])
 def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, preset, real_data, monkeypatch):
     from experiments.common.config import load_config_dict
     folder = Path(bench.__file__).parents[1] / "configs/transformers"
@@ -823,6 +826,9 @@ def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, pr
             bench.run(SimpleNamespace(**dict(vars(args), gnome_head=False)))
     branch = _run_records(args)
     hp = branch[0]["hyperparameters"]
+    if preset in ("hybrid", "hybrid_3k"):
+        assert hp["head_lr_schedule"] == ("polynomial" if preset == "hybrid_3k" else "linear")
+        assert hp["aux_lr_schedule"] == "linear"
     assert hp["parent_run_id"] == records[0]["run_id"] != branch[0]["run_id"]
     assert hp["resume_step"] == 2 and hp["resume_val_loss"] == vals[1]["metrics"]["loss"]
     assert [(r["type"], r["step"], r["metrics"]["loss"]) for r in branch[1:-1]] == [
@@ -983,6 +989,7 @@ def test_device_selection(monkeypatch):
 @pytest.mark.parametrize("argv", [
     ["--hyperball"], ["--hyperball", "--initialization", "soap_h", "--optimizer", "muon"],
     ["--gnome-head", "--optimizer", "gnome_fisher"], ["--gnome-head", "--hyperball-lr-steps", "1"],
+    ["--head-uses-hidden-schedule"],
     ["--gnome-head", "--hyperball", "--initialization", "soap_h", "--optimizer", "soap_h"],
     ["--hyperball-lr", "nan"], ["--hyperball-lr", "0"], ["--initialization", "unknown"],
     ["--batch-tokens", "13"], ["--seq-len", "0"], ["--synthetic"],

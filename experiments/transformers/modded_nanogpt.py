@@ -119,6 +119,8 @@ def parse_args(argv=None):
         p.error("hyperball_lr must be finite and positive")
     if args.gnome_head and args.optimizer != "gnome_hutchinson":
         p.error("gnome_head requires gnome_hutchinson")
+    if args.head_uses_hidden_schedule and not args.gnome_head:
+        p.error("head_uses_hidden_schedule requires gnome_head=True")
     if args.optimizer == "soap_h":
         if not args.hyperball:
             p.error("soap_h requires hyperball=True")
@@ -278,7 +280,10 @@ def set_learning_rates(optimizers, args, step):
         head = (matrices if args.gnome_head else adamw).param_groups[1]
         hidden = matrices.param_groups[0]
         # Keep #27's longer polynomial schedule even when removing the norm constraint.
-        hidden["lr"] = hidden["initial_lr"] * (1 - step / args.hyperball_lr_steps) ** args.lr_pow
+        hidden_multiplier = (1 - step / args.hyperball_lr_steps) ** args.lr_pow
+        hidden["lr"] = hidden["initial_lr"] * hidden_multiplier
+        if args.head_uses_hidden_schedule:
+            head["lr"] = head["initial_lr"] * hidden_multiplier
         rates = dict(lr=hidden["lr"], embed_lr=embed["lr"], head_lr=head["lr"], scalar_lr=scalar["lr"])
         rates["hyperball_lr" if args.hyperball else "hidden_lr"] = hidden["lr"]
         return rates
@@ -486,7 +491,7 @@ def run(args):
     if split_groups:
         adam_group = optimizers[0].param_groups[0]
         config.update(head_optimizer="gnome" if args.gnome_head else "adamw",
-                      head_lr_schedule=args.lr_schedule,
+                      head_lr_schedule="polynomial" if args.head_uses_hidden_schedule else args.lr_schedule,
                       aux_optimizer="adamw", aux_betas=adam_group["betas"], aux_eps=adam_group["eps"],
                       aux_gradient_reduction="sum", hidden_lr_schedule="polynomial",
                       aux_lr_schedule=args.lr_schedule, comparison_run="Track 3 #27 SOAPH_run1")
@@ -520,7 +525,8 @@ def run(args):
         mode = "Hyperball" if args.hyperball else "GNOME"
         print(f"  {mode} on hidden matrices: lr={args.lr:g}, weight_decay={args.weight_decay:g}, {details}", flush=True)
         head_optimizer = config["head_optimizer"]
-        print(f"  Output weight: {head_optimizer} head_lr={args.head_lr:g}", flush=True)
+        print(f"  Output weight: {head_optimizer} head_lr={args.head_lr:g} "
+              f"head_lr_schedule={config['head_lr_schedule']}", flush=True)
         if args.gnome_head:
             print(f"  Shared GNOME: betas=({args.beta1:g}, {args.beta2:g}) eps={args.eps:g} "
                   f"aux_batch_size={args.aux_batch_size}", flush=True)
