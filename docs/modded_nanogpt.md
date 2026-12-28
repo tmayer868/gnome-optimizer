@@ -84,7 +84,7 @@ The runner downloads missing FineWeb shards automatically.
 | Parameters | Optimizer | Initial LR | Schedule |
 |---|---|---:|---|
 | Attention and MLP matrices | GNOME-H | 0.018 | Multiply by `(1 - t / 3200) ** 1.25` |
-| Output projection weight | GNOME | 0.003 (default), 0.002 (small) | Linear cooldown |
+| Output projection weight | GNOME | 0.003 (full), 0.002 (small) | Linear cooldown |
 | Embeddings | AdamW | 0.3 | Linear cooldown |
 | Biases and RMSNorm gains | AdamW | 0.01 | Linear cooldown |
 
@@ -94,7 +94,13 @@ matrices can change norm and use `lr=0.002` with the same polynomial decay.
 The output head retains `head_lr=0.002` and the linear cooldown. The preset is
 `experiments/configs/transformers/modded_nanogpt_hybrid_gnome.py`.
 
-The cooldown multiplies each initial rate by `min(1, (1 - t / 3125) / 0.4)`
+Use `./scripts/run_thunder_hybrid.sh --3k` to target validation loss below
+3.28 within 3,000 steps (1,572,864,000 training tokens). This full-size GNOME-H
+preset scales the hidden schedule to `0.018 * (1 - t / 3072) ** 1.25`.
+The head, embedding and scalar cooldown starts at step 1,800. The trust radius
+still reaches 1 at step 700. The default launch keeps the 3,125-step schedule.
+
+The cooldown multiplies each initial rate by `min(1, (1 - t / steps) / 0.4)`
 at zero-based update `t`. All groups use zero weight decay. The GNOME groups
 share one five-sequence Hutchinson pass and use token-mean gradients,
 betas (0.9, 0.99), epsilon 1e-24 and coordinate clipping at ±0.2.

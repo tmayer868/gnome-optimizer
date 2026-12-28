@@ -444,6 +444,7 @@ def test_shared_backward_preserves_adamw_sums_and_gnome_means(monkeypatch, use_s
 
 @pytest.mark.parametrize("suffix,params,tokens,decay_steps,radii", [
     ("", 162354816, 524288, 700, [100, 10, 1, 1]),
+    ("_3k", 162354816, 524288, 700, [100, 10, 1, 1]),
     ("_gnome", 162354816, 524288, 700, [100, 10, 1, 1]),
     ("_small", 49326720, 32768, 0, [1, 1, 1, 1]),
 ])
@@ -452,7 +453,9 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     path = Path(bench.__file__).parents[1] / "configs/transformers" / filename
     args = bench.parse_args(["--config", str(path)])
     assert args.device == "cuda" and args.dtype == "bfloat16" and args.compile
-    assert args.steps == 3125 and args.batch_tokens == tokens
+    steps, horizon = (3000, 3072) if suffix == "_3k" else (3125, 3200)
+    assert args.steps == steps and args.batch_tokens == tokens
+    assert args.hyperball_lr_steps == horizon
     assert args.aux_batch_size == 5 and args.aux_microbatch_size is None
     assert args.save_checkpoint and args.resume_from is None
     with torch.device("meta"):
@@ -475,17 +478,17 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
         assert g["coordinate_clip"] and g["coordinate_clip_limit"] == 0.2
         assert g["trust_radius"] == radii[0]
     assert args.trust_region_decay_steps == decay_steps
-    assert [bench.trust_region_at_step(args, t) for t in (0, 350, 700, 3124)] == pytest.approx(radii)
+    assert [bench.trust_region_at_step(args, t) for t in (0, 350, 700, steps - 1)] == pytest.approx(radii)
     for g in (embed, scalar):
         assert g["betas"] == (0.8, 0.95) and g["eps"] == 1e-10
     hidden_lr = 0.018 if hyperball else 0.002
-    head_lr = 0.003 if suffix == "" else 0.002
+    head_lr = 0.003 if suffix in ("", "_3k") else 0.002
     assert args.lr == hidden["lr"] == hidden_lr
     assert args.head_lr == head["lr"] == head_lr
-    for t in range(3125):
+    for t in range(steps):
         logged = bench.set_learning_rates(opts, args, t)
-        factor = min(1., (1 - t/3125) / 0.4)
-        assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * (1 - t/3200)**1.25
+        factor = min(1., (1 - t/steps) / 0.4)
+        assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * (1 - t/horizon)**1.25
         assert logged["head_lr"] == head["lr"] == head_lr * factor
         assert logged["embed_lr"] == embed["lr"] == 0.3 * factor
         assert logged["scalar_lr"] == scalar["lr"] == 0.01 * factor

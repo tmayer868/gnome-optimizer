@@ -392,6 +392,7 @@ def source_bundle(path):
                root / "experiments/configs/transformers/modded_nanogpt.py",
                root / "scripts/run_thunder_hybrid.sh",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid.py",
+               root / "experiments/configs/transformers/modded_nanogpt_hybrid_3k.py",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid_gnome.py",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid_small.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py",
