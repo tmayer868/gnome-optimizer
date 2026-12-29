@@ -473,8 +473,10 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     hyperball = suffix != "_gnome"
     assert args.hyperball == hidden["hyperball"] == hyperball
     assert all(g["weight_decay"] == 0 for g in (hidden, head, embed, scalar))
+    expected_betas = (0.95, 0.95, 0.95) if suffix == "_3k" else (0.9, 0.99, 0.99)
     for g in (hidden, head):
-        assert g["betas"] == (0.9, 0.99) and g["eps"] == 1e-24
+        assert (*g["betas"], g["shampoo_beta"]) == expected_betas
+        assert g["eps"] == 1e-24
         assert g["coordinate_clip"] and g["coordinate_clip_limit"] == 0.2
         assert g["trust_radius"] == radii[0]
     assert args.trust_region_decay_steps == decay_steps
