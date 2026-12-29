@@ -847,7 +847,8 @@ def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, pr
         assert torch.equal(actual["train"]["rng"], expected["train"]["rng"])
 
 
-def test_3k_resume_anchors_gnome_only_and_survives_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("custom_anchor", [False, True])
+def test_3k_resume_schedules_and_restart(tmp_path, monkeypatch, custom_anchor):
     from experiments.configs.transformers.modded_nanogpt_hybrid_3k import CONFIG
 
     common = dict(device="cpu", dtype="float32", compile=False, preset="dev", synthetic=True,
@@ -863,8 +864,12 @@ def test_3k_resume_anchors_gnome_only_and_survives_restart(tmp_path, monkeypatch
     path = Path(bench.__file__).parents[1] / "configs/transformers/modded_nanogpt_hybrid_3k_resume.py"
     monkeypatch.setenv("GNOME_3K_CHECKPOINT", str(source))
     args = bench.parse_args(["--config", str(path)])
-    assert args.resume_from == source and args.lr_pow == 0.75 and args.steps == 3000
+    assert vars(args) == dict(vars(bench.parse_args(CONFIG)), resume_from=source)
+    assert args.lr_pow == 1.25 and not args.anchor_gnome_lr and args.steps == 3000
     assert args.hyperball_lr_steps == 3072 and args.aux_lr_steps == 3125 and args.cooldown_frac == 0.4
+    if custom_anchor:
+        args.anchor_gnome_lr = True
+        args.lr_pow = 0.75
     args = bench.parse_args(dict(vars(args), **common, steps=8, aux_lr_steps=9))
     middle = tmp_path / "step6.pt"
     save = bench.save_checkpoint
@@ -877,18 +882,25 @@ def test_3k_resume_anchors_gnome_only_and_survives_restart(tmp_path, monkeypatch
     monkeypatch.setattr(bench, "save_checkpoint", keep_middle)
     branch = _run_records(args)
     assert source.read_bytes() == saved and Path(branch[-1]["checkpoint"]) != source
-    assert branch[0]["hyperparameters"]["gnome_lr_anchor"]["step"] == 4
+    anchor = branch[0]["hyperparameters"].get("gnome_lr_anchor")
+    if custom_anchor:
+        assert anchor["step"] == 4
+    else:
+        assert anchor is None
     train = [r["metrics"] for r in branch if r["type"] == "train"]
     assert len(train) == 4
     for t, metrics in enumerate(train, start=4):
         for key in ("hyperball_lr", "head_lr"):
-            assert metrics[key] == pytest.approx(last[key] * ((10 - t) / (10 - 4)) ** 0.75)
+            if custom_anchor:
+                assert metrics[key] == pytest.approx(last[key] * ((10 - t) / (10 - 4)) ** 0.75)
+            else:
+                assert metrics[key] == CONFIG[key] * (1 - t / 10) ** 1.25
         for key in ("embed_lr", "scalar_lr"):
             assert metrics[key] == pytest.approx(CONFIG[key] * min(1., (1 - t / 9) / 0.4))
 
     args.resume_from = middle
     restart = _run_records(args)
-    assert restart[0]["hyperparameters"]["gnome_lr_anchor"]["step"] == 4
+    assert restart[0]["hyperparameters"].get("gnome_lr_anchor") == anchor
     for expected, actual in zip(train[2:], (r["metrics"] for r in restart if r["type"] == "train"), strict=True):
         for key in ("loss", "hyperball_lr", "head_lr", "embed_lr", "scalar_lr"):
             assert actual[key] == expected[key]
