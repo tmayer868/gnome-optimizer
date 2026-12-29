@@ -121,6 +121,8 @@ def parse_args(argv=None):
         p.error("gnome_head requires gnome_hutchinson")
     if args.head_uses_hidden_schedule and not args.gnome_head:
         p.error("head_uses_hidden_schedule requires gnome_head=True")
+    if args.anchor_gnome_lr and (not args.head_uses_hidden_schedule or args.resume_from is None):
+        p.error("anchor_gnome_lr requires a resume_from checkpoint and head_uses_hidden_schedule=True")
     if args.optimizer == "soap_h":
         if not args.hyperball:
             p.error("soap_h requires hyperball=True")
@@ -266,7 +268,7 @@ def build_optimizers(model, args, device):
     return optimizers
 
 
-def set_learning_rates(optimizers, args, step):
+def set_learning_rates(optimizers, args, step, *, anchor=None):
     multiplier = schedule_multiplier(
         step, args.steps, args.cooldown_frac, args.warmup_steps,
         lr_schedule=args.lr_schedule, min_lr_frac=args.min_lr_frac, power=args.lr_pow,
@@ -280,10 +282,13 @@ def set_learning_rates(optimizers, args, step):
         head = (matrices if args.gnome_head else adamw).param_groups[1]
         hidden = matrices.param_groups[0]
         # Keep #27's longer polynomial schedule even when removing the norm constraint.
-        hidden_multiplier = (1 - step / args.hyperball_lr_steps) ** args.lr_pow
-        hidden["lr"] = hidden["initial_lr"] * hidden_multiplier
+        # The first update after branching reuses the last saved rates exactly.
+        start = anchor["step"] if anchor else 0
+        progress = (step - start) / (args.hyperball_lr_steps - start)
+        hidden_multiplier = (1 - progress) ** args.lr_pow
+        hidden["lr"] = (anchor["hidden_lr"] if anchor else hidden["initial_lr"]) * hidden_multiplier
         if args.head_uses_hidden_schedule:
-            head["lr"] = head["initial_lr"] * hidden_multiplier
+            head["lr"] = (anchor["head_lr"] if anchor else head["initial_lr"]) * hidden_multiplier
         rates = dict(lr=hidden["lr"], embed_lr=embed["lr"], head_lr=head["lr"], scalar_lr=scalar["lr"])
         rates["hyperball_lr" if args.hyperball else "hidden_lr"] = hidden["lr"]
         return rates
@@ -398,6 +403,7 @@ def source_bundle(path):
                root / "scripts/run_thunder_hybrid.sh",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid.py",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid_3k.py",
+               root / "experiments/configs/transformers/modded_nanogpt_hybrid_3k_resume.py",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid_gnome.py",
                root / "experiments/configs/transformers/modded_nanogpt_hybrid_small.py",
                root / "experiments/configs/transformers/modded_nanogpt_gnome_h.py",
@@ -505,6 +511,10 @@ def run(args):
         start_step, training_seconds = restore_checkpoint(args.resume_from, **state)
         print(f"  Resuming {args.resume_from} at update {start_step + 1}/{args.steps} "
               f"(val_loss={config['resume_val_loss']:.5f})", flush=True)
+    anchor = config.get("gnome_lr_anchor")
+    if anchor:
+        print(f"  GNOME decay anchored at step {anchor['step']}: hidden_lr={anchor['hidden_lr']:.6g} "
+              f"head_lr={anchor['head_lr']:.6g} power={args.lr_pow:g} horizon={args.hyperball_lr_steps}", flush=True)
     print(f"[{EXPERIMENT}] {variant} | {device} | {dtype} | {config['n_params']:,} parameters", flush=True)
     print(f"  {args.batch_tokens:,} tokens/step; {config['microbatches_per_step']} microbatches; "
           f"reference configuration matches: {matches}; extra curvature pass: {extra_pass}", flush=True)
@@ -564,7 +574,7 @@ def run(args):
                     raise SystemExit(DIVERGED_EXIT)
             if step == args.steps:
                 break
-            step_metrics = set_learning_rates(optimizers, args, step)
+            step_metrics = set_learning_rates(optimizers, args, step, anchor=anchor)
             if args.optimizer.startswith("gnome"):
                 radius = trust_region_at_step(args, step)
                 for opt in optimizers:

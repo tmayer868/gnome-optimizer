@@ -847,6 +847,51 @@ def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, pr
         assert torch.equal(actual["train"]["rng"], expected["train"]["rng"])
 
 
+def test_3k_resume_anchors_gnome_only_and_survives_restart(tmp_path, monkeypatch):
+    from experiments.configs.transformers.modded_nanogpt_hybrid_3k import CONFIG
+
+    common = dict(device="cpu", dtype="float32", compile=False, preset="dev", synthetic=True,
+                  n_layer=1, n_embd=16, head_dim=8, seq_len=4, vocab_size=32, batch_tokens=20,
+                  val_tokens=20, val_every=1, runs_dir=tmp_path, hyperball_lr_steps=10)
+    parent = _run_records(bench.parse_args(dict(CONFIG, **common, steps=4)))
+    source = Path(parent[-1]["checkpoint"])
+    saved = source.read_bytes()
+    last = next(r["metrics"] for r in reversed(parent) if r["type"] == "train")
+
+    path = Path(bench.__file__).parents[1] / "configs/transformers/modded_nanogpt_hybrid_3k_resume.py"
+    monkeypatch.setenv("GNOME_3K_CHECKPOINT", str(source))
+    args = bench.parse_args(["--config", str(path)])
+    assert args.resume_from == source and args.lr_pow == 0.75 and args.steps == 3000
+    assert args.hyperball_lr_steps == 3072 and args.cooldown_frac == CONFIG["cooldown_frac"]
+    args = bench.parse_args(dict(vars(args), **common, steps=8))
+    middle = tmp_path / "step6.pt"
+    save = bench.save_checkpoint
+
+    def keep_middle(path, **kwargs):
+        save(path, **kwargs)
+        if kwargs["step"] == 6:
+            shutil.copyfile(path, middle)
+
+    monkeypatch.setattr(bench, "save_checkpoint", keep_middle)
+    branch = _run_records(args)
+    assert source.read_bytes() == saved and Path(branch[-1]["checkpoint"]) != source
+    assert branch[0]["hyperparameters"]["gnome_lr_anchor"]["step"] == 4
+    train = [r["metrics"] for r in branch if r["type"] == "train"]
+    assert len(train) == 4
+    for t, metrics in enumerate(train, start=4):
+        for key in ("hyperball_lr", "head_lr"):
+            assert metrics[key] == pytest.approx(last[key] * ((10 - t) / (10 - 4)) ** 0.75)
+        for key in ("embed_lr", "scalar_lr"):
+            assert metrics[key] == pytest.approx(CONFIG[key] * (1 - t / 8) / CONFIG["cooldown_frac"])
+
+    args.resume_from = middle
+    restart = _run_records(args)
+    assert restart[0]["hyperparameters"]["gnome_lr_anchor"]["step"] == 4
+    for expected, actual in zip(train[2:], (r["metrics"] for r in restart if r["type"] == "train"), strict=True):
+        for key in ("loss", "hyperball_lr", "head_lr", "embed_lr", "scalar_lr"):
+            assert actual[key] == expected[key]
+
+
 def test_branch_preserves_state_and_applies_new_settings(tmp_path):
     args = tiny_args("gnome_hutchinson", "--hyperball", "--initialization", "soap_h",
                      "--steps", "3", "--val-every", "1", "--save-checkpoint",
@@ -990,6 +1035,7 @@ def test_device_selection(monkeypatch):
     ["--hyperball"], ["--hyperball", "--initialization", "soap_h", "--optimizer", "muon"],
     ["--gnome-head", "--optimizer", "gnome_fisher"], ["--gnome-head", "--hyperball-lr-steps", "1"],
     ["--head-uses-hidden-schedule"],
+    ["--anchor-gnome-lr", "--gnome-head", "--head-uses-hidden-schedule"],
     ["--gnome-head", "--hyperball", "--initialization", "soap_h", "--optimizer", "soap_h"],
     ["--hyperball-lr", "nan"], ["--hyperball-lr", "0"], ["--initialization", "unknown"],
     ["--batch-tokens", "13"], ["--seq-len", "0"], ["--synthetic"],

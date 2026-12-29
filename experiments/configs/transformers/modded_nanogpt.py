@@ -26,6 +26,8 @@ CONFIG = {
     'gnome_head': False,
     # Apply the hidden polynomial multiplier to the GNOME head's own starting LR.
     'head_uses_hidden_schedule': False,
+    # On resume, start the shared polynomial decay at the checkpoint's GNOME rates.
+    'anchor_gnome_lr': False,
     'hyperball_lr': 0.018,
     # Polynomial schedule duration for hidden matrices in either split setup.
     'hyperball_lr_steps': 3200,

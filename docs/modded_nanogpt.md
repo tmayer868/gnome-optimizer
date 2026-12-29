@@ -118,6 +118,15 @@ Each launch starts a fresh run with its own rolling checkpoint. Set
 `resume_from` in the matching hybrid config to continue a hybrid run.
 Checkpoints with an AdamW head lack the GNOME head state required to resume.
 
+To try slower GNOME decay from an existing `--3k` checkpoint, run
+`./scripts/run_thunder_hybrid.sh --resume-3k path/to/checkpoint.pt`.
+The first resumed update uses the saved hidden and head learning rates.
+For a checkpoint with `s` completed updates, each saved rate is multiplied by
+`((3072 - t) / (3072 - s)) ** 0.75` at zero-based update `t`, starting at
+`t = s`. AdamW continues its original linear cooldown through step 3,000.
+The new run writes a separate rolling checkpoint. If interrupted, pass that
+new checkpoint to the same command to continue from the original anchor.
+
 ## Experimental GNOME-H
 
 From the repository root, run the GNOME-H config on one GPU.

@@ -70,6 +70,16 @@ def restore_checkpoint(path, *, config, model, optimizers, train, auxiliary_rng,
         raise ValueError("Set steps to a total greater than the checkpoint step")
     if len(saved["optimizers"]) != len(optimizers):
         raise ValueError("Checkpoint optimizer count differs")
+    if config.get("anchor_gnome_lr"):
+        if not previous.get("head_uses_hidden_schedule"):
+            raise ValueError("Anchored decay requires a checkpoint with a shared GNOME head schedule")
+        # Keep the original anchor across restarts of an already branched run.
+        anchor = previous.get("gnome_lr_anchor")
+        if (anchor is None or previous["lr_pow"] != config["lr_pow"]
+                or previous["hyperball_lr_steps"] != config["hyperball_lr_steps"]):
+            hidden, head = saved["optimizers"][1]["param_groups"]
+            anchor = dict(step=saved["step"], hidden_lr=hidden["lr"], head_lr=head["lr"])
+        config["gnome_lr_anchor"] = anchor
     train.load_state_dict(saved["train"])
     model.load_state_dict(saved["model"])
     for opt, state in zip(optimizers, saved["optimizers"]):
