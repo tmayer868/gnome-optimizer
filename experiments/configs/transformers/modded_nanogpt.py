@@ -83,6 +83,9 @@ CONFIG = {
     'scalar_lr': 0.015,
     # Auxiliary AdamW only
     'aux_weight_decay': 0.001,
+    # Split optimizers can run the auxiliary LR schedule beyond the last update.
+    # None uses the training step count.
+    'aux_lr_steps': None,
     'warmup_steps': 0,
     # Linear warmup, then reference linear cooldown or immediate cosine decay Choices: 'linear',
     # 'cosine', 'polynomial'.

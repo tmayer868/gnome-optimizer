@@ -92,6 +92,9 @@ def parse_args(argv=None):
         p.error("val-every must be positive")
     if not 0 <= args.warmup_steps < args.steps or not 0 <= args.cooldown_frac <= 1:
         p.error("require 0 <= warmup-steps < steps and 0 <= cooldown-frac <= 1")
+    if args.aux_lr_steps is not None:
+        if not uses_split_groups(args) or args.aux_lr_steps < args.steps:
+            p.error("aux_lr_steps requires split optimizer groups and must be at least steps")
     if args.lr_schedule == "polynomial" and args.lr_pow <= 0:
         p.error("lr_pow must be positive")
     if not 0 <= args.min_lr_frac <= 1:
@@ -270,7 +273,7 @@ def build_optimizers(model, args, device):
 
 def set_learning_rates(optimizers, args, step, *, anchor=None):
     multiplier = schedule_multiplier(
-        step, args.steps, args.cooldown_frac, args.warmup_steps,
+        step, args.aux_lr_steps or args.steps, args.cooldown_frac, args.warmup_steps,
         lr_schedule=args.lr_schedule, min_lr_frac=args.min_lr_frac, power=args.lr_pow,
     )
     for opt in optimizers:
@@ -541,7 +544,7 @@ def run(args):
             print(f"  Shared GNOME: betas=({args.beta1:g}, {args.beta2:g}) eps={args.eps:g} "
                   f"aux_batch_size={args.aux_batch_size}", flush=True)
         print(f"  AdamW: embed_lr={args.embed_lr:g} scalar_lr={args.scalar_lr:g} "
-              f"cooldown_frac={args.cooldown_frac:g}", flush=True)
+              f"cooldown_frac={args.cooldown_frac:g} schedule_steps={args.aux_lr_steps or args.steps}", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,
                    runs_dir=str(args.runs_dir), run_id=run_id) as log:
         completed_steps = start_step

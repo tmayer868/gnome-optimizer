@@ -483,12 +483,12 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
         assert g["betas"] == (0.8, 0.95) and g["eps"] == 1e-10
     hidden_lr = 0.018 if hyperball else 0.002
     head_lr = 0.003 if suffix in ("", "_3k") else 0.002
-    cooldown_start = 1250 if suffix == "_3k" else 1875
+    assert args.cooldown_frac == 0.4
     assert args.lr == hidden["lr"] == hidden_lr
     assert args.head_lr == head["lr"] == head_lr
     for t in range(steps):
         logged = bench.set_learning_rates(opts, args, t)
-        factor = min(1., (steps - t) / (steps - cooldown_start))
+        factor = min(1., (3125 - t) / 1250)
         polynomial = (1 - t / horizon) ** 1.25
         head_factor = polynomial if suffix == "_3k" else factor
         assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * polynomial
@@ -853,7 +853,9 @@ def test_3k_resume_anchors_gnome_only_and_survives_restart(tmp_path, monkeypatch
     common = dict(device="cpu", dtype="float32", compile=False, preset="dev", synthetic=True,
                   n_layer=1, n_embd=16, head_dim=8, seq_len=4, vocab_size=32, batch_tokens=20,
                   val_tokens=20, val_every=1, runs_dir=tmp_path, hyperball_lr_steps=10)
-    parent = _run_records(bench.parse_args(dict(CONFIG, **common, steps=4)))
+    # The original 3k run used an earlier cooldown with no separate AdamW horizon.
+    parent = _run_records(bench.parse_args(dict(CONFIG, **common, steps=4, aux_lr_steps=None,
+                                               cooldown_frac=1 - 1250 / 3000)))
     source = Path(parent[-1]["checkpoint"])
     saved = source.read_bytes()
     last = next(r["metrics"] for r in reversed(parent) if r["type"] == "train")
@@ -862,8 +864,8 @@ def test_3k_resume_anchors_gnome_only_and_survives_restart(tmp_path, monkeypatch
     monkeypatch.setenv("GNOME_3K_CHECKPOINT", str(source))
     args = bench.parse_args(["--config", str(path)])
     assert args.resume_from == source and args.lr_pow == 0.75 and args.steps == 3000
-    assert args.hyperball_lr_steps == 3072 and args.cooldown_frac == CONFIG["cooldown_frac"]
-    args = bench.parse_args(dict(vars(args), **common, steps=8))
+    assert args.hyperball_lr_steps == 3072 and args.aux_lr_steps == 3125 and args.cooldown_frac == 0.4
+    args = bench.parse_args(dict(vars(args), **common, steps=8, aux_lr_steps=9))
     middle = tmp_path / "step6.pt"
     save = bench.save_checkpoint
 
@@ -882,7 +884,7 @@ def test_3k_resume_anchors_gnome_only_and_survives_restart(tmp_path, monkeypatch
         for key in ("hyperball_lr", "head_lr"):
             assert metrics[key] == pytest.approx(last[key] * ((10 - t) / (10 - 4)) ** 0.75)
         for key in ("embed_lr", "scalar_lr"):
-            assert metrics[key] == pytest.approx(CONFIG[key] * (1 - t / 8) / CONFIG["cooldown_frac"])
+            assert metrics[key] == pytest.approx(CONFIG[key] * min(1., (1 - t / 9) / 0.4))
 
     args.resume_from = middle
     restart = _run_records(args)
@@ -1035,6 +1037,7 @@ def test_device_selection(monkeypatch):
     ["--hyperball"], ["--hyperball", "--initialization", "soap_h", "--optimizer", "muon"],
     ["--gnome-head", "--optimizer", "gnome_fisher"], ["--gnome-head", "--hyperball-lr-steps", "1"],
     ["--head-uses-hidden-schedule"],
+    ["--aux-lr-steps", "3125"], ["--gnome-head", "--steps", "3000", "--aux-lr-steps", "2999"],
     ["--anchor-gnome-lr", "--gnome-head", "--head-uses-hidden-schedule"],
     ["--gnome-head", "--hyperball", "--initialization", "soap_h", "--optimizer", "soap_h"],
     ["--hyperball-lr", "nan"], ["--hyperball-lr", "0"], ["--initialization", "unknown"],

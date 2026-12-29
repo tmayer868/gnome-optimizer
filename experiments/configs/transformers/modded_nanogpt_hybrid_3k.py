@@ -2,15 +2,13 @@
 
 from experiments.configs.transformers.modded_nanogpt_hybrid import CONFIG as HYBRID
 
-STEPS = 3000
-COOLDOWN_START = 1250
-
 CONFIG = {
     **HYBRID,
-    'steps': STEPS,
+    'steps': 3000,
     'head_uses_hidden_schedule': True,
-    # Only AdamW embeddings and scalars use the linear cooldown.
-    'cooldown_frac': 1 - COOLDOWN_START / STEPS,
+    # SOAP-H's AdamW cooldown spans steps 1875 to 3125, even on the shorter run.
+    'aux_lr_steps': 3125,
+    'cooldown_frac': 0.4,
     # Keep the same fraction of the hidden polynomial schedule (3125 / 3200).
     'hyperball_lr_steps': 3072,
 }

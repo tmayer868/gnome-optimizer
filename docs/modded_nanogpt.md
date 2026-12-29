@@ -98,13 +98,15 @@ Use `./scripts/run_thunder_hybrid.sh --3k` to target validation loss below
 3.28 within 3,000 steps (1,572,864,000 training tokens). This preset sets
 `head_uses_hidden_schedule=True`. The GNOME-H hidden matrices and ordinary
 GNOME head multiply their initial rates (0.018 and 0.003, respectively)
-by `(1 - t / 3072) ** 1.25`. Only the AdamW embeddings and scalars start
-linear cooldown at step 1,250. The trust radius reaches 1 at step 700.
+by `(1 - t / 3072) ** 1.25`. The AdamW embeddings and scalars keep the
+published SOAP-H schedule with `aux_lr_steps=3125` and `cooldown_frac=0.4`.
+The trust radius reaches 1 at step 700.
 The default launch keeps the 3,125-step schedule.
 
-The cooldown multiplies each initial rate by `min(1, (1 - t / steps) / cooldown_frac)`
-at zero-based update `t`. The fraction is 1,750/3,000 for `--3k` and 0.4
-for the other presets. All groups use zero weight decay. The GNOME groups
+The linear cooldown multiplies each initial rate by `min(1, (1 - t / 3125) / 0.4)`
+at zero-based update `t`. It starts at 1,875 and reaches zero at 3,125.
+The last update of a 3,000-step run uses 10.08% of the initial AdamW rates.
+All groups use zero weight decay. The GNOME groups
 share one five-sequence Hutchinson pass and use token-mean gradients,
 betas (0.9, 0.99), epsilon 1e-24 and coordinate clipping at ±0.2.
 On the full model, both GNOME groups use log-cosine trust radius decay from
@@ -123,7 +125,9 @@ To try slower GNOME decay from an existing `--3k` checkpoint, run
 The first resumed update uses the saved hidden and head learning rates.
 For a checkpoint with `s` completed updates, each saved rate is multiplied by
 `((3072 - t) / (3072 - s)) ** 0.75` at zero-based update `t`, starting at
-`t = s`. AdamW continues its original linear cooldown through step 3,000.
+`t = s`. AdamW uses the SOAP-H rate for the absolute update index. Resuming
+an older checkpoint trained with the earlier cooldown can therefore raise
+both AdamW rates immediately. Use a fresh `--3k` run to match from the start.
 The new run writes a separate rolling checkpoint. If interrupted, pass that
 new checkpoint to the same command to continue from the original anchor.
 
