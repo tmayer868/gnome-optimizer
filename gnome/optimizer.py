@@ -1418,12 +1418,9 @@ class Gnome(Optimizer):
             state["grad_m"] = torch.zeros_like(g)
             state["gnd_m"] = torch.zeros_like(g)
 
+        beta1, beta2 = group["betas"]
+        shampoo_beta = group["shampoo_beta"] if group["shampoo_beta"] >= 0 else beta2
         if "Q" not in state:
-            shampoo_beta = (
-                group["shampoo_beta"]
-                if group["shampoo_beta"] >= 0
-                else group["betas"][1]
-            )
             self._init_preconditioner(
                 g, state,
                 precondition_frequency=group["precondition_frequency"],
@@ -1441,8 +1438,9 @@ class Gnome(Optimizer):
             )
             return  # first step: build the basis, skip the update.
 
+        # Refresh the factor decay too when a scheduler changes the group betas.
+        state["shampoo_beta"] = shampoo_beta
         state["step"] += 1
-        beta1, beta2 = group["betas"]
         # Read fresh each step, so an external torch.optim.lr_scheduler that
         # mutates group["lr"] takes effect immediately. Gnome applies no
         # schedule of its own.
@@ -1474,9 +1472,15 @@ class Gnome(Optimizer):
         # Gradient EMA in the rotated basis.
         grad_m.mul_(beta1).add_(g_rot, alpha=(1.0 - beta1))
 
-        # Bias correction.
-        bc1 = 1.0 - beta1 ** state["step"]
-        bc2 = 1.0 - beta2 ** state["step"]
+        # Bias correction uses the product of the decays actually applied.
+        # Older fixed-beta checkpoints only stored the moment update count.
+        if "beta_products" in state:
+            prod1, prod2 = state["beta_products"]
+            prod1, prod2 = prod1 * beta1, prod2 * beta2
+        else:
+            prod1, prod2 = beta1 ** state["step"], beta2 ** state["step"]
+        state["beta_products"] = (prod1, prod2)
+        bc1, bc2 = 1.0 - prod1, 1.0 - prod2
         grad_hat = grad_m / bc1
         gnd_hat = gnd_m / bc2
 

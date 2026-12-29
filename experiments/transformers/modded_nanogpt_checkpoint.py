@@ -33,11 +33,15 @@ def _restore_optimizer(opt, saved):
     if [g["params"] for g in groups] != [g["params"] for g in saved["param_groups"]]:
         raise ValueError("Checkpoint optimizer parameter groups differ")
     opt.load_state_dict({**saved, "param_groups": groups})
-    for group, ids in zip(opt.param_groups, groups):
+    for group, ids, previous in zip(opt.param_groups, groups, saved["param_groups"]):
         for param, index in zip(group["params"], ids["params"]):
             state = opt.state.get(param)
             if not state:
                 continue
+            # Recover the history of older fixed-beta GNOME runs before the
+            # resumed schedule can change the decay used for bias correction.
+            if "grad_m" in state and "beta_products" not in state:
+                state["beta_products"] = tuple(b ** state["step"] for b in previous["betas"])
             # Gnome and SOAP also cache these options in per-parameter state.
             for key in ("shampoo_beta", "precondition_frequency"):
                 if key in state:

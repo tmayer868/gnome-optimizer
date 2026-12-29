@@ -102,6 +102,14 @@ def parse_args(argv=None):
     for name in ("beta1", "beta2", "shampoo_beta", "muon_momentum"):
         if not 0 <= getattr(args, name) < 1:
             p.error(f"{name} must be in [0, 1)")
+    if (args.beta_ramp_steps is None) != (args.beta_targets is None):
+        p.error("Set beta_ramp_steps and beta_targets together")
+    if args.beta_ramp_steps is not None:
+        if not args.optimizer.startswith("gnome"):
+            p.error("The beta ramp requires a GNOME optimizer")
+        start, end = args.beta_ramp_steps
+        if not 0 <= start < end or not all(0 <= b < 1 for b in args.beta_targets):
+            p.error("Require 0 <= beta ramp start < end and beta targets in [0, 1)")
     for name in ("lr", "weight_decay", "eps", "trust_region", "max_grad_norm",
                  "embed_lr", "head_lr", "scalar_lr", "aux_weight_decay", "head_init_std"):
         if not math.isfinite(getattr(args, name)) or getattr(args, name) < 0:
@@ -211,6 +219,20 @@ def trust_region_at_step(args, step):
     alpha = 0.5 * (1 + math.cos(math.pi * step / duration))
     return math.exp(alpha * math.log(args.trust_region_max)
                     + (1 - alpha) * math.log(args.trust_region_min))
+
+
+def gnome_betas_at_step(args, step):
+    """Interpolate all three GNOME decays at the absolute, zero-based update."""
+    initial = (args.beta1, args.beta2, args.shampoo_beta)
+    if args.beta_ramp_steps is None:
+        return initial
+    start, end = args.beta_ramp_steps
+    if step <= start:
+        return initial
+    if step >= end:
+        return tuple(args.beta_targets)
+    progress = (step - start) / (end - start)
+    return tuple(a + progress * (b - a) for a, b in zip(initial, args.beta_targets))
 
 
 def auxiliary_adamw(model, args, device):
@@ -530,6 +552,11 @@ def run(args):
     if args.trust_region_decay_steps:
         print(f"  Log-cosine trust region: {args.trust_region_max:g} -> {args.trust_region_min:g} "
               f"over {args.trust_region_decay_steps} steps", flush=True)
+    if args.beta_ramp_steps is not None:
+        start, end = args.beta_ramp_steps
+        print(f"  Linear GNOME beta ramp (beta1, beta2, shampoo_beta): "
+              f"{gnome_betas_at_step(args, start)} -> {gnome_betas_at_step(args, end)} "
+              f"from t={start} to t={end}", flush=True)
     if split_groups:
         details = (f"momentum={args.beta1:g}, ema_beta={args.beta2:g}, q_freq={args.precondition_frequency}"
                    if args.optimizer == "soap_h" else
@@ -541,7 +568,8 @@ def run(args):
         print(f"  Output weight: {head_optimizer} head_lr={args.head_lr:g} "
               f"head_lr_schedule={config['head_lr_schedule']}", flush=True)
         if args.gnome_head:
-            print(f"  Shared GNOME: betas=({args.beta1:g}, {args.beta2:g}) eps={args.eps:g} "
+            b1, b2, shampoo = gnome_betas_at_step(args, start_step)
+            print(f"  Shared GNOME: betas=({b1:g}, {b2:g}) shampoo_beta={shampoo:g} eps={args.eps:g} "
                   f"aux_batch_size={args.aux_batch_size}", flush=True)
         print(f"  AdamW: embed_lr={args.embed_lr:g} scalar_lr={args.scalar_lr:g} "
               f"cooldown_frac={args.cooldown_frac:g} schedule_steps={args.aux_lr_steps or args.steps}", flush=True)
@@ -580,10 +608,16 @@ def run(args):
             step_metrics = set_learning_rates(optimizers, args, step, anchor=anchor)
             if args.optimizer.startswith("gnome"):
                 radius = trust_region_at_step(args, step)
+                beta1, beta2, shampoo = gnome_betas_at_step(args, step)
                 for opt in optimizers:
                     if isinstance(opt, Gnome):
                         for group in opt.param_groups:
                             group["trust_radius"] = radius or None
+                            if args.beta_ramp_steps is not None:
+                                group["betas"] = (beta1, beta2)
+                                group["shampoo_beta"] = shampoo
+                if args.beta_ramp_steps is not None:
+                    step_metrics.update(beta1=beta1, beta2=beta2, shampoo_beta=shampoo)
                 step_metrics["trust_region"] = radius
             synchronize(device)
             started = time.perf_counter()

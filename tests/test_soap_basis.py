@@ -7,6 +7,26 @@ import torch
 from gnome import Gnome
 
 
+@torch.no_grad()
+def test_changing_betas_corrects_moments_and_refreshes_shampoo_decay():
+    p = torch.zeros(1, 1, dtype=torch.float64)
+    opt = Gnome([p], lr=1., weight_decay=0., trust_radius=None, coordinate_clip=False,
+                use_soap_basis=False, eps=1e-12)
+    group, = opt.param_groups
+    g = torch.full_like(p, 2.)
+    surrogate = torch.full_like(p, 3.)
+    factor = 0.
+    for step, (b1, b2, shampoo) in enumerate([(0.9, 0.99, 0.99), (0.9, 0.99, 0.99),
+                                              (0.925, 0.97, 0.97), (0.95, 0.95, 0.95)]):
+        group.update(betas=(b1, b2), shampoo_beta=shampoo)
+        opt._param_step(p, g, surrogate, group)
+        factor = shampoo * factor + (1 - shampoo) * 9
+        for gg in opt.state[p]["GG"]:
+            assert gg.item() == pytest.approx(factor)
+        # Constant inputs should give the same corrected direction on every update.
+        assert p.item() == pytest.approx(-step * 2 / (9 + 1e-12))
+
+
 @pytest.mark.parametrize("option", [None, False, True])
 def test_basis_factors_and_curvature_use_their_respective_gradients(option):
     parameter = torch.nn.Parameter(torch.ones(2, 3, dtype=torch.float64))

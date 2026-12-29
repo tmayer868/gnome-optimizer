@@ -61,6 +61,9 @@ CONFIG = {
     'beta2': .99,
     'eps': 1e-12,
     'shampoo_beta': 0.99,
+    # Optional linear GNOME ramp: (start, end) and final (beta1, beta2, shampoo_beta).
+    'beta_ramp_steps': None,
+    'beta_targets': None,
     'precondition_frequency': 5,
     'max_precond_dim': 4096,
     # Fixed Gnome radius when decay_steps is zero. Set to 0 to skip the damping solve.

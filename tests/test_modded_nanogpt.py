@@ -473,9 +473,10 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     hyperball = suffix != "_gnome"
     assert args.hyperball == hidden["hyperball"] == hyperball
     assert all(g["weight_decay"] == 0 for g in (hidden, head, embed, scalar))
-    expected_betas = (0.95, 0.95, 0.95) if suffix == "_3k" else (0.9, 0.99, 0.99)
+    if suffix != "_3k":
+        assert args.beta_ramp_steps is None
     for g in (hidden, head):
-        assert (*g["betas"], g["shampoo_beta"]) == expected_betas
+        assert (*g["betas"], g["shampoo_beta"]) == (0.9, 0.99, 0.99)
         assert g["eps"] == 1e-24
         assert g["coordinate_clip"] and g["coordinate_clip_limit"] == 0.2
         assert g["trust_radius"] == radii[0]
@@ -497,6 +498,27 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
         assert logged["head_lr"] == head["lr"] == pytest.approx(head_lr * head_factor)
         assert logged["embed_lr"] == embed["lr"] == pytest.approx(0.3 * factor)
         assert logged["scalar_lr"] == scalar["lr"] == pytest.approx(0.01 * factor)
+
+
+def test_3k_gnome_beta_ramp():
+    from experiments.configs.transformers.modded_nanogpt_hybrid_3k import CONFIG
+
+    args = bench.parse_args(CONFIG)
+    for t in range(3000):
+        fraction = min(1., max(0., (t - 1875) / 625))
+        expected = (0.9 + 0.05 * fraction, 0.99 - 0.04 * fraction, 0.99 - 0.04 * fraction)
+        assert bench.gnome_betas_at_step(args, t) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("change", [
+    {"beta_targets": None}, {"beta_ramp_steps": None}, {"beta_ramp_steps": (-1, 2)},
+    {"beta_ramp_steps": (5, 5)}, {"beta_targets": (0.9, 1, 0.95)},
+])
+def test_invalid_gnome_beta_ramp(change):
+    from experiments.configs.transformers.modded_nanogpt_hybrid_3k import CONFIG
+
+    with pytest.raises(SystemExit):
+        bench.parse_args(dict(CONFIG, **change))
 
 
 @pytest.mark.parametrize("hyperball", [True, False])
@@ -790,6 +812,8 @@ def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, pr
     config = load_config_dict(folder / f"modded_nanogpt_{preset}.py")
     if preset == "gnome_h_3070":
         config.update(trust_region_decay_steps=5, aux_vocab_chunk_size=7)
+    if preset == "hybrid_3k":
+        config.update(beta_ramp_steps=(0, 4))  # Resume inside the ramp.
 
     args = bench.parse_args(dict(config, device="cpu", dtype="float32", compile=False,
                                  preset="dev", steps=6, val_every=2, n_layer=1, n_embd=16,
@@ -837,6 +861,19 @@ def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, pr
         (r["type"], r["step"], r["metrics"]["loss"]) for r in records[1:-1] if r["step"] > 2]
     expected = torch.load(paths[-1], weights_only=True)
     assert expected["step"] == 6
+    if preset == "hybrid_3k":
+        train = [r["metrics"] for r in records if r["type"] == "train"]
+        for t, metrics in enumerate(train):
+            logged = tuple(metrics[k] for k in ("beta1", "beta2", "shampoo_beta"))
+            assert logged == bench.gnome_betas_at_step(args, t)
+        for snapshot in (torch.load(saved_step, weights_only=True), expected):
+            adam, gnome = snapshot["optimizers"]
+            b1, b2, shampoo = bench.gnome_betas_at_step(args, snapshot["step"] - 1)
+            assert all(g["betas"] == (0.8, 0.95) for g in adam["param_groups"])
+            for group in gnome["param_groups"]:
+                assert group["betas"] == (b1, b2) and group["shampoo_beta"] == shampoo
+                for idx in group["params"]:
+                    assert gnome["state"][idx]["shampoo_beta"] == shampoo
     actual = torch.load(branch[-1]["checkpoint"], weights_only=True)
     for key in ("model", "cpu_rng", "auxiliary_rng"):
         torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
@@ -917,6 +954,11 @@ def test_branch_preserves_state_and_applies_new_settings(tmp_path):
     args.steps = 5
     original = torch.load(args.resume_from, weights_only=True)
     assert original["step"] == 3
+    # Simulate the fixed-beta checkpoint format from before the ramp.
+    for state in original["optimizers"][1]["state"].values():
+        del state["beta_products"]
+    torch.save(original, args.resume_from)
+    saved_beta2 = args.beta2
     args.hyperball_lr, args.lr_pow, args.embed_lr = 0.008, 0.6, 0.05
     args.lr = args.hyperball_lr
     args.precondition_frequency, args.shampoo_beta = 7, 0.87
@@ -932,6 +974,9 @@ def test_branch_preserves_state_and_applies_new_settings(tmp_path):
     assert adam["param_groups"][0]["initial_lr"] == 0.05
     assert hidden["gnome"]["step_count"] == 5
     assert hidden["param_groups"][0]["betas"][1] == 0.96
+    for state in hidden["state"].values():
+        # Update 1 initialized the basis. Updates 2-3 used the old beta and 4-5 the new one.
+        assert state["beta_products"][1] == pytest.approx(saved_beta2 ** 2 * 0.96 ** 2)
     assert not hidden["param_groups"][0]["coordinate_clip"]
     assert all(s["shampoo_beta"] == 0.87 and s["precondition_frequency"] == 7
                for s in hidden["state"].values())
