@@ -25,7 +25,6 @@ Existing data: --data-dir may name CUB_200_2011 itself or its parent.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import math
 import random
 import time
@@ -40,7 +39,9 @@ from torch.utils.data import DataLoader, Dataset
 from experiments.common import (
     DIVERGED_EXIT, RunLogger, cosine_with_warmup, diverged, pick_device,
 )
-from experiments.common.resnet import MODEL_NAMES, build_model as build_shared_resnet
+from experiments.common.resnet import (
+    MODEL_NAMES, build_model as build_shared_resnet, freeze_bn_running_stats,
+)
 from experiments.baselines import SOAP
 from gnome import Gnome
 
@@ -238,25 +239,6 @@ def build_optimizer(
         cfg["aux_batch_size"] = aux_batch_size
     cfg["merge_dims_mode"] = merge_dims
     return opt, cfg
-
-
-@contextmanager
-def freeze_bn_running_stats(model: nn.Module):
-    """Use training batch statistics without updating BN buffers or counters.
-
-    Leave autograd and module train/eval modes intact. Restoring the tracking
-    flag after the forward is safe: backward uses the saved batch statistics.
-    """
-    layers = [layer for layer in model.modules()
-              if isinstance(layer, nn.BatchNorm2d)
-              and layer.training and layer.track_running_stats]
-    try:
-        for layer in layers:
-            layer.track_running_stats = False
-        yield
-    finally:
-        for layer in layers:
-            layer.track_running_stats = True
 
 
 def seed_worker(worker_id):

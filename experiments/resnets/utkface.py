@@ -57,7 +57,7 @@ from experiments.common import (
     cosine_scheduler,
     current_lr,
 )
-from experiments.common.resnet import build_model, MODEL_NAMES
+from experiments.common.resnet import build_model, freeze_bn_running_stats, MODEL_NAMES
 
 
 EXPERIMENT = "utkface"
@@ -361,6 +361,7 @@ def main():
         "val_frac": args.val_frac,
         "model": args.model,
         "norm": args.norm,
+        "aux_bn_running_stats": "frozen" if args.optimizer == "gnome" and args.norm == "bn" else None,
         "age_range_max": AGE_RANGE_MAX,
         "augment": args.augment,
         "warmup_steps": args.warmup_steps,
@@ -400,7 +401,8 @@ def main():
                         return model(x_main), y_main
 
                     def aux_closure():
-                        return model(x_aux), y_aux
+                        with freeze_bn_running_stats(model):
+                            return model(x_aux), y_aux
 
                     loss = opt.step(main_closure, aux_closure)
                 else:

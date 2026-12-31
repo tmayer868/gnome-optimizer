@@ -13,11 +13,31 @@ and resnet18:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from functools import partial
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+
+@contextmanager
+def freeze_bn_running_stats(model: nn.Module):
+    """Use training batch statistics without updating BN buffers or counters.
+
+    Leave autograd and module train/eval modes intact. Restoring the tracking
+    flag after the forward is safe: backward uses the saved batch statistics.
+    """
+    layers = [layer for layer in model.modules()
+              if isinstance(layer, nn.BatchNorm2d)
+              and layer.training and layer.track_running_stats]
+    try:
+        for layer in layers:
+            layer.track_running_stats = False
+        yield
+    finally:
+        for layer in layers:
+            layer.track_running_stats = True
 
 
 def _norm_layer_from_name(norm: str, gn_groups: int, channel_counts):

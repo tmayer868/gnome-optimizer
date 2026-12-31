@@ -59,7 +59,7 @@ from experiments.common import (
     cosine_scheduler,
     current_lr,
 )
-from experiments.common.resnet import build_model, MODEL_NAMES
+from experiments.common.resnet import build_model, freeze_bn_running_stats, MODEL_NAMES
 
 
 EXPERIMENT = "grating_freq"
@@ -272,6 +272,7 @@ def main():
         "amp_max": args.amp_max,
         "model": args.model,
         "norm": args.norm,
+        "aux_bn_running_stats": "frozen" if args.optimizer == "gnome" and args.norm == "bn" else None,
         "warmup_steps": args.warmup_steps,
         "cosine_decay": args.cosine_decay,
         "n_params": sum(p.numel() for p in model.parameters()),
@@ -313,7 +314,8 @@ def main():
                         return model(x_main), y_main
 
                     def aux_closure():
-                        return model(x_aux), y_aux
+                        with freeze_bn_running_stats(model):
+                            return model(x_aux), y_aux
 
                     loss = opt.step(main_closure, aux_closure)
                 else:

@@ -71,7 +71,7 @@ from experiments.common import (
     pick_device,
     cosine_with_warmup,
 )
-from experiments.common.resnet import build_model, MODEL_NAMES
+from experiments.common.resnet import build_model, freeze_bn_running_stats, MODEL_NAMES
 
 
 EXPERIMENT = "cifar100"
@@ -317,6 +317,7 @@ def main():
         "num_classes": NUM_CLASSES,
         "model": args.model,
         "norm": args.norm,
+        "aux_bn_running_stats": "frozen" if is_gnome and args.norm == "bn" else None,
         "augment": not args.no_augment,
         "warmup_steps": args.warmup_steps,
         "lr_min_frac": args.lr_min_frac,
@@ -376,7 +377,8 @@ def main():
                         return model(xb), yb
 
                     def aux_closure():
-                        return model(x_aux), y_aux
+                        with freeze_bn_running_stats(model):
+                            return model(x_aux), y_aux
 
                     loss = opt.step(main_closure, aux_closure)
                 else:
