@@ -108,13 +108,11 @@ at zero-based update `t`. It starts at 1,875 and reaches zero at 3,125.
 The last update of a 3,000-step run uses 10.08% of the initial AdamW rates.
 All groups use zero weight decay. The GNOME groups share one five-sequence
 Hutchinson pass and use token-mean gradients, epsilon 1e-24 and coordinate
-clipping at ±0.2. Both GNOME groups start with `(beta1, beta2, shampoo_beta)`
-of `(0.9, 0.99, 0.99)`. With `--3k` and `--resume-3k`, all three values
-interpolate linearly from those settings at `t = 1875` to
-`(0.95, 0.95, 0.95)` at `t = 2500`, then stay fixed. The ramp follows the
-same zero-based index as the learning rates. Training logs label each update
-with its completed step count (`t + 1`) and record all three betas. Other
-Thunder presets keep the starting betas throughout.
+clipping at ±0.2. With `--3k` and `--resume-3k`, both GNOME groups use fixed
+`(beta1, beta2, shampoo_beta) = (0.9, 0.95, 0.95)` and `norm_free=True`.
+GNOME normalizes each tensor's squared, rotated surrogate gradients by their
+L2 norm before updating the curvature average. Other Thunder presets keep
+`(0.9, 0.99, 0.99)` and `norm_free=False`.
 On the full model, both GNOME groups use log-cosine trust radius decay from
 100 at step 0 to 10 at step 350 and 1 at step 700, then hold at 1.
 The small preset keeps the radius fixed at 1 throughout training.

@@ -473,10 +473,11 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     hyperball = suffix != "_gnome"
     assert args.hyperball == hidden["hyperball"] == hyperball
     assert all(g["weight_decay"] == 0 for g in (hidden, head, embed, scalar))
-    if suffix != "_3k":
-        assert args.beta_ramp_steps is None
+    assert args.beta_ramp_steps is args.beta_targets is None
+    assert gnome._norm_free == args.norm_free == (suffix == "_3k")
+    expected_betas = (0.9, 0.95, 0.95) if suffix == "_3k" else (0.9, 0.99, 0.99)
     for g in (hidden, head):
-        assert (*g["betas"], g["shampoo_beta"]) == (0.9, 0.99, 0.99)
+        assert (*g["betas"], g["shampoo_beta"]) == expected_betas
         assert g["eps"] == 1e-24
         assert g["coordinate_clip"] and g["coordinate_clip_limit"] == 0.2
         assert g["trust_radius"] == radii[0]
@@ -490,6 +491,7 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     assert args.lr == hidden["lr"] == hidden_lr
     assert args.head_lr == head["lr"] == head_lr
     for t in range(steps):
+        assert bench.gnome_betas_at_step(args, t) == expected_betas
         logged = bench.set_learning_rates(opts, args, t)
         factor = min(1., (3125 - t) / 1250)
         polynomial = (1 - t / horizon) ** 1.25
@@ -500,10 +502,10 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
         assert logged["scalar_lr"] == scalar["lr"] == pytest.approx(0.01 * factor)
 
 
-def test_3k_gnome_beta_ramp():
-    from experiments.configs.transformers.modded_nanogpt_hybrid_3k import CONFIG
+def test_optional_gnome_beta_ramp():
+    from experiments.configs.transformers.modded_nanogpt_hybrid import CONFIG
 
-    args = bench.parse_args(CONFIG)
+    args = bench.parse_args(dict(CONFIG, beta_ramp_steps=(1875, 2500), beta_targets=(0.95, 0.95, 0.95)))
     for t in range(3000):
         fraction = min(1., max(0., (t - 1875) / 625))
         expected = (0.9 + 0.05 * fraction, 0.99 - 0.04 * fraction, 0.99 - 0.04 * fraction)
@@ -515,10 +517,11 @@ def test_3k_gnome_beta_ramp():
     {"beta_ramp_steps": (5, 5)}, {"beta_targets": (0.9, 1, 0.95)},
 ])
 def test_invalid_gnome_beta_ramp(change):
-    from experiments.configs.transformers.modded_nanogpt_hybrid_3k import CONFIG
+    from experiments.configs.transformers.modded_nanogpt_hybrid import CONFIG
 
+    config = dict(CONFIG, beta_ramp_steps=(1875, 2500), beta_targets=(0.95, 0.95, 0.95))
     with pytest.raises(SystemExit):
-        bench.parse_args(dict(CONFIG, **change))
+        bench.parse_args(dict(config, **change))
 
 
 @pytest.mark.parametrize("hyperball", [True, False])
@@ -813,7 +816,8 @@ def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, pr
     if preset == "gnome_h_3070":
         config.update(trust_region_decay_steps=5, aux_vocab_chunk_size=7)
     if preset == "hybrid_3k":
-        config.update(beta_ramp_steps=(0, 4))  # Resume inside the ramp.
+        # Exercise a custom ramp independently of the fixed 3k preset.
+        config.update(beta2=0.99, shampoo_beta=0.99, beta_ramp_steps=(0, 4), beta_targets=(0.95, 0.95, 0.95))
 
     args = bench.parse_args(dict(config, device="cpu", dtype="float32", compile=False,
                                  preset="dev", steps=6, val_every=2, n_layer=1, n_embd=16,
