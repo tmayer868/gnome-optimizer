@@ -108,7 +108,8 @@ at zero-based update `t`. It starts at 1,875 and reaches zero at 3,125.
 The last update of a 3,000-step run uses 10.08% of the initial AdamW rates.
 All groups use zero weight decay. The GNOME groups share one five-sequence
 Hutchinson pass and use token-mean gradients, epsilon 1e-24 and coordinate
-clipping at ±0.2. With `--3k` and `--resume-3k`, both GNOME groups use fixed
+clipping at ±1 for `--3k` and `--resume-3k`, or ±0.2 for the other Thunder
+presets. With `--3k` and `--resume-3k`, both GNOME groups use fixed
 `(beta1, beta2, shampoo_beta) = (0.9, 0.95, 0.95)` and `norm_free=True`.
 GNOME normalizes each tensor's squared, rotated surrogate gradients by their
 L2 norm before updating the curvature average. Other Thunder presets keep
