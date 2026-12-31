@@ -361,7 +361,7 @@ def main():
                 # very next op needs the data, so there is nothing to overlap.
                 xb = x_train_cpu[idx]
                 if not args.no_augment:
-                    xb = augment(xb)
+                    xb = augment(xb).contiguous()
                 xb = xb.to(device)
                 yb = y_train_cpu[idx].to(device)
                 lr_now = set_lr(step)
