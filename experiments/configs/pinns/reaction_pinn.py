@@ -20,7 +20,7 @@ CONFIG = {
     # Raw inputs plus a soft BC (published setup), or an exact periodic embedding that drops the
     # BC block. Choices: 'none', 'periodic'.
     'seed': 5,
-    'steps': 100000,
+    'steps': 20_000,
     'n_pde': 6000,
     'n_ic': 256,
     'n_bc': 256,
@@ -89,7 +89,7 @@ CONFIG = {
             'lr': 0.001,
             'warmup_steps': 0,
             'cosine_decay': 1.0,
-            'soap_steps': 5_000,
+            'soap_steps': 0,
             'ssbroyden_lr': 1.0,
             'ssbroyden_tolerance_grad': 1e-10,
         },

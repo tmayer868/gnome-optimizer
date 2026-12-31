@@ -20,7 +20,7 @@ CONFIG = {
     # weights. Choices: 'gn', 'bn'.
     'norm': None,
     'image_size': 224,
-    'epochs': 100,
+    'epochs': 20,
     'batch_size': 32,
     'aux_batch_size': 5,
     # DataLoader workers; increase on GPU hosts.
@@ -28,7 +28,7 @@ CONFIG = {
     # Choices: 'auto', 'cpu', 'mps', 'cuda'.
     'device': 'auto',
     'lr': 0.003,
-    'weight_decay': 0.01,
+    'weight_decay': 0.0,
     'beta1': 0.95,
     'beta2': 0.95,
     'eps': 1e-20,

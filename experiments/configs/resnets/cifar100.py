@@ -11,20 +11,20 @@ CONFIG = {
     'seed': 0,
     'epochs': 30,
     'batch_size': 256,
-    'lr': 0.003,
+    'lr': 0.002,
     # Gnome per-coordinate update bound: lambda is set to the smallest value with
     # max|m̂/(v̂+lambda)| <= this, so no coordinate moves more than lr*trust_region in a step.
     # Larger -> weaker bound -> longer steps. 0 disables it, falling back to plain m̂/(v̂+eps)
     # damping.
-    'trust_region': .50,
+    'trust_region': 1.0,
     # Gnome curvature-damping epsilon; with the trust region active this is only the lower bound
     # on lambda, so it can go much smaller than the pre-trust-region default. Gnome only;
     # SOAP/AdamW keep their fixed eps=1e-8.
-    'eps': 1e-12,
+    'eps': 1e-20,
     # First-moment (momentum) EMA for Gnome and SOAP.
-    'beta1': 0.9,
+    'beta1': 0.95,
     # Second-moment / preconditioner EMA (also shampoo_beta) for Gnome and SOAP.
-    'beta2': 0.99,
+    'beta2': 0.95,
     'weight_decay': 0.01,
     # Aux batch K for the Gnome surrogate, drawn as a subset of the main batch. Cheap here: the
     # Hutchinson surrogate's per-sample tensor is only (K, 100).
@@ -37,7 +37,7 @@ CONFIG = {
     'model': 'resnet12',
     # Normalization: GroupNorm (default) or BatchNorm. GroupNorm keeps the per-sample block
     # structure the surrogate assumes (see docs/method.md 5.3). Choices: 'gn', 'bn'.
-    'norm': 'gn',
+    'norm': 'bn',
     # Disable flip + random-crop augmentation.
     'no_augment': False,
     # LR warmup steps, applied to every optimizer including Gnome (CCE does not self-anneal).

@@ -40,7 +40,7 @@ CONFIG = {
     'warmup_steps': 100,
     # Final-LR fraction for the SOAP/AdamW cosine decay: 0.0 decays to zero (default), 1.0
     # disables decay. Gnome (MSE) never decays regardless.
-    'cosine_decay': .10,
+    'cosine_decay': 0.10,
     # Disable train-time augmentation (on by default).
     'augment': True,
     'aug_max_rotation_deg': 10.0,

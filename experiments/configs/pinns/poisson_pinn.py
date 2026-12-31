@@ -5,14 +5,14 @@ None keeps an existing automatic/default-dependent setting where supported.
 
 CONFIG = {
     # Choices: 'adamw', 'soap', 'gnome', 'soap+ssbroyden'.
-    'optimizer': 'soap+ssbroyden',
+    'optimizer': 'gnome',
     'seed': 0,
     'steps': 100_000,
     'n_pde': 6000,
     'n_bc_per_edge': 50,
     'fixed_dataset': False,
     'hidden': 56,
-    'depth': 5,
+    'depth': 8,
     'arch': 'mlp',
     'fuse_every': 1,
     'dtype': 'float64',
@@ -21,7 +21,7 @@ CONFIG = {
     'measure_rho_every': 0,
     'measure_rho_samples': 256,
     'measure_rho_kron_floor': False,
-    'log_every': 20,
+    'log_every': 200,
     'runs_dir': 'runs',
     'quiet': False,
     # Each optimizer keeps its own hyperparameters and learning-rate schedule.
@@ -48,7 +48,7 @@ CONFIG = {
             'partition_residuals': False,
             'basis_transport': 'overlap',
             'aux_frac': 0.1,
-            'lr': 0.025,
+            'lr': 0.03,
             'trust_region': 0.01,
             'eps': 1e-20,
             'beta1': 0.99,
