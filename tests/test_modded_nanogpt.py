@@ -482,7 +482,7 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
         assert g["use_soap_basis"] is False
         assert (*g["betas"], g["shampoo_beta"]) == expected_betas
         assert g["eps"] == 1e-24
-        assert g["coordinate_clip"] and g["coordinate_clip_limit"] == (1.0 if uses_3k_settings else 0.2)
+        assert g["coordinate_clip"] and g["coordinate_clip_limit"] == (1.0 if suffix == "_3k" else 0.2)
         assert g["trust_radius"] == radii[0]
     assert args.trust_region_decay_steps == decay_steps
     assert [bench.trust_region_at_step(args, t) for t in (0, 350, 700, steps - 1)] == pytest.approx(radii)

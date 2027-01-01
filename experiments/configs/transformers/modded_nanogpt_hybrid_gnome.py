@@ -8,6 +8,7 @@ CONFIG = {
     **THREE_K,
     'steps': 3125,
     'hyperball': False,
+    'coordinate_clip_limit': 0.2,
     'lr': MATRIX_LR,
     'head_lr': MATRIX_LR,
     # This horizon controls both matrix groups even with hyperball disabled.
