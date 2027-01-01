@@ -84,7 +84,7 @@ The runner downloads missing FineWeb shards automatically.
 | Parameters | Optimizer | Initial LR | Schedule |
 |---|---|---:|---|
 | Attention and MLP matrices | GNOME-H | 0.018 | Multiply by `(1 - t / 3200) ** 1.25` |
-| Output projection weight | GNOME | 0.003 (full), 0.002 (small) | Linear cooldown by default, polynomial with `--3k` |
+| Output projection weight | GNOME | 0.003 (default), 0.002 (other presets) | Linear cooldown by default, polynomial with `--3k` |
 | Embeddings | AdamW | 0.3 | Linear cooldown |
 | Biases and RMSNorm gains | AdamW | 0.01 | Linear cooldown |
 
@@ -97,8 +97,11 @@ The output head retains `head_lr=0.002` and the linear cooldown. The preset is
 Use `./scripts/run_thunder_hybrid.sh --3k` to target validation loss below
 3.28 within 3,000 steps (1,572,864,000 training tokens). This preset sets
 `head_uses_hidden_schedule=True`. The GNOME-H hidden matrices and ordinary
-GNOME head multiply their initial rates (0.018 and 0.003, respectively)
-by `(1 - t / 3072) ** 1.25`. The AdamW embeddings and scalars keep the
+GNOME head multiply their initial rates (0.018 and 0.002, respectively)
+by `(1 - t / 3072) ** 1.25`. Both groups use `basis_transport='soap'`
+to move their moments when the basis changes. They still build the basis
+from the Hutchinson surrogate (`use_soap_basis=False`).
+The AdamW embeddings and scalars keep the
 published SOAP-H schedule with `aux_lr_steps=3125` and `cooldown_frac=0.4`.
 The trust radius reaches 1 at step 700.
 The default launch keeps the 3,125-step schedule.

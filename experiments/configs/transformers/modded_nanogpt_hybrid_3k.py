@@ -6,6 +6,8 @@ CONFIG = {
     **HYBRID,
     'steps': 3000,
     'head_uses_hidden_schedule': True,
+    'head_lr': 0.002,
+    'basis_transport': 'soap',
     # Fixed for both GNOME groups throughout training.
     'beta1': 0.9,
     'beta2': 0.95,

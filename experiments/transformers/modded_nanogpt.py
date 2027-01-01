@@ -259,7 +259,7 @@ def build_optimizers(model, args, device):
         gnome = Gnome(
             parameters, **common, hyperball=args.hyperball,
             coordinate_clip=args.coordinate_clip, coordinate_clip_limit=args.coordinate_clip_limit,
-            use_soap_basis=args.use_soap_basis,
+            use_soap_basis=args.use_soap_basis, basis_transport=args.basis_transport,
             loss="cce_hutchinson" if args.optimizer == "gnome_hutchinson" else "cce",
             shampoo_beta=args.shampoo_beta, precondition_frequency=args.precondition_frequency,
             max_precond_dim=args.max_precond_dim,
@@ -570,7 +570,8 @@ def run(args):
         if args.gnome_head:
             b1, b2, shampoo = gnome_betas_at_step(args, start_step)
             print(f"  Shared GNOME: betas=({b1:g}, {b2:g}) shampoo_beta={shampoo:g} eps={args.eps:g} "
-                  f"norm_free={args.norm_free} aux_batch_size={args.aux_batch_size}", flush=True)
+                  f"basis_transport={args.basis_transport} norm_free={args.norm_free} "
+                  f"aux_batch_size={args.aux_batch_size}", flush=True)
         print(f"  AdamW: embed_lr={args.embed_lr:g} scalar_lr={args.scalar_lr:g} "
               f"cooldown_frac={args.cooldown_frac:g} schedule_steps={args.aux_lr_steps or args.steps}", flush=True)
     with RunLogger(EXPERIMENT, args.optimizer, args.seed, config,

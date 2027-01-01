@@ -477,6 +477,8 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     assert gnome._norm_free == args.norm_free == (suffix == "_3k")
     expected_betas = (0.9, 0.95, 0.95) if suffix == "_3k" else (0.9, 0.99, 0.99)
     for g in (hidden, head):
+        assert g["basis_transport"] == ("soap" if suffix == "_3k" else "overlap")
+        assert g["use_soap_basis"] is False
         assert (*g["betas"], g["shampoo_beta"]) == expected_betas
         assert g["eps"] == 1e-24
         assert g["coordinate_clip"] and g["coordinate_clip_limit"] == (1.0 if suffix == "_3k" else 0.2)
@@ -486,7 +488,7 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     for g in (embed, scalar):
         assert g["betas"] == (0.8, 0.95) and g["eps"] == 1e-10
     hidden_lr = 0.018 if hyperball else 0.002
-    head_lr = 0.003 if suffix in ("", "_3k") else 0.002
+    head_lr = 0.003 if suffix == "" else 0.002
     assert args.cooldown_frac == 0.4
     assert args.lr == hidden["lr"] == hidden_lr
     assert args.head_lr == head["lr"] == head_lr

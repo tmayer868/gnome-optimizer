@@ -6,6 +6,8 @@ None keeps an existing automatic/default-dependent setting where supported.
 CONFIG = {
     # Gnome only: build the basis from the main gradient; keep surrogate curvature.
     'use_soap_basis': True,
+    # How GNOME moves the moments when the basis changes, independent of its source.
+    'basis_transport': 'overlap',
     # Choices: 'benchmark', 'dev'.
     'preset': 'benchmark',
     # Choices: 'muon', 'gnome_hutchinson', 'gnome_fisher', 'soap', 'soap_h', 'adamw'.
