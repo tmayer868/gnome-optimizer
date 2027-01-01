@@ -1,10 +1,15 @@
 """Thunder ablation with ordinary GNOME on hidden matrices and the output head."""
 
-from experiments.configs.transformers.modded_nanogpt_hybrid import CONFIG as HYBRID
+from experiments.configs.transformers.modded_nanogpt_hybrid_3k import CONFIG as THREE_K
+
+MATRIX_LR = 0.002
 
 CONFIG = {
-    **HYBRID,
+    **THREE_K,
+    'steps': 3125,
     'hyperball': False,
-    'lr': 0.002,       # Hidden matrices retain the 3,200-step polynomial schedule.
-    'head_lr': 0.002,  # Output head retains the linear cooldown.
+    'lr': MATRIX_LR,
+    'head_lr': MATRIX_LR,
+    # This horizon controls both matrix groups even with hyperball disabled.
+    'hyperball_lr_steps': 3200,
 }

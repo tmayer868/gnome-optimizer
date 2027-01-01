@@ -474,14 +474,15 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
     assert args.hyperball == hidden["hyperball"] == hyperball
     assert all(g["weight_decay"] == 0 for g in (hidden, head, embed, scalar))
     assert args.beta_ramp_steps is args.beta_targets is None
-    assert gnome._norm_free == args.norm_free == (suffix == "_3k")
-    expected_betas = (0.9, 0.95, 0.95) if suffix == "_3k" else (0.9, 0.99, 0.99)
+    uses_3k_settings = suffix in ("_3k", "_gnome")
+    assert gnome._norm_free == args.norm_free == uses_3k_settings
+    expected_betas = (0.9, 0.95, 0.95) if uses_3k_settings else (0.9, 0.99, 0.99)
     for g in (hidden, head):
-        assert g["basis_transport"] == ("soap" if suffix == "_3k" else "overlap")
+        assert g["basis_transport"] == ("soap" if uses_3k_settings else "overlap")
         assert g["use_soap_basis"] is False
         assert (*g["betas"], g["shampoo_beta"]) == expected_betas
         assert g["eps"] == 1e-24
-        assert g["coordinate_clip"] and g["coordinate_clip_limit"] == (1.0 if suffix == "_3k" else 0.2)
+        assert g["coordinate_clip"] and g["coordinate_clip_limit"] == (1.0 if uses_3k_settings else 0.2)
         assert g["trust_radius"] == radii[0]
     assert args.trust_region_decay_steps == decay_steps
     assert [bench.trust_region_at_step(args, t) for t in (0, 350, 700, steps - 1)] == pytest.approx(radii)
@@ -497,9 +498,11 @@ def test_hybrid_layout_and_schedules(suffix, params, tokens, decay_steps, radii)
         logged = bench.set_learning_rates(opts, args, t)
         factor = min(1., (3125 - t) / 1250)
         polynomial = (1 - t / horizon) ** 1.25
-        head_factor = polynomial if suffix == "_3k" else factor
+        head_factor = polynomial if uses_3k_settings else factor
         assert logged["hyperball_lr" if hyperball else "hidden_lr"] == hidden["lr"] == hidden_lr * polynomial
         assert logged["head_lr"] == head["lr"] == pytest.approx(head_lr * head_factor)
+        if suffix == "_gnome":
+            assert hidden["lr"] == head["lr"]
         assert logged["embed_lr"] == embed["lr"] == pytest.approx(0.3 * factor)
         assert logged["scalar_lr"] == scalar["lr"] == pytest.approx(0.01 * factor)
 
@@ -858,8 +861,8 @@ def test_split_group_validation_resume_reproduces_uninterrupted_run(tmp_path, pr
             bench.run(SimpleNamespace(**dict(vars(args), gnome_head=False)))
     branch = _run_records(args)
     hp = branch[0]["hyperparameters"]
-    if preset in ("hybrid", "hybrid_3k"):
-        assert hp["head_lr_schedule"] == ("polynomial" if preset == "hybrid_3k" else "linear")
+    if preset in ("hybrid", "hybrid_3k", "hybrid_gnome"):
+        assert hp["head_lr_schedule"] == ("linear" if preset == "hybrid" else "polynomial")
         assert hp["aux_lr_schedule"] == "linear"
     assert hp["parent_run_id"] == records[0]["run_id"] != branch[0]["run_id"]
     assert hp["resume_step"] == 2 and hp["resume_val_loss"] == vals[1]["metrics"]["loss"]
